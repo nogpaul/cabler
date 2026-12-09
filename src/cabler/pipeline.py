@@ -22,6 +22,10 @@ Usage: python -m cabler.pipeline list
        python -m cabler.pipeline windcore {dev,staging,production}
        python -m cabler.pipeline exitcheck {dev,staging,production} [--fast] [--no-files]
        python -m cabler.pipeline dictionary {dev,staging,production} [--check]
+       python -m cabler.pipeline sites {dev,staging,production} [--list]
+       python -m cabler.pipeline site-decide {dev,staging,production} PROFILE KEY DECISION
+           --reason TEXT --reviewer NAME
+       python -m cabler.pipeline site-package {dev,staging,production} PROFILE
 """
 
 from __future__ import annotations
@@ -29,6 +33,8 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import tempfile
+from pathlib import Path
 from typing import Any
 
 import psycopg
@@ -46,6 +52,8 @@ from cabler import (
     load,
     places,
     remote,
+    sitepack,
+    sites,
     sources,
     terrain,
     tiles,
@@ -61,6 +69,7 @@ from cabler.load import LoadError
 from cabler.remote import RemoteError
 from cabler.sources import SourceSpec
 from cabler.terrain import CatalogueError
+from cabler.tilefiles import TileError, TileFiles
 from cabler.tiles import TilesError
 from cabler.validate import ValidateError
 
@@ -447,6 +456,77 @@ def _run_dictionary(env: str, *, check: bool) -> int:
     return 0
 
 
+def _print_proposals(rows: list[tuple[Any, ...]]) -> None:
+    if not rows:
+        print("no candidates (run: sites)")
+        return
+    print("proposals of the newest survey:")
+    for profile, rank, key, status, *values, who in rows:
+        wind, subs, agri, forest, art, protected, relief, parcels = values
+        relief_text = "-" if relief is None else f"{float(relief):.0f} m"
+        print(
+            f"  {profile:<18} {rank:>2} {key:<16} {status:<9} wind {wind:<4} subst {subs:<3} "
+            f"agri {float(agri):.2f} forest {float(forest):.2f} artificial {float(art):.2f} "
+            f"protected {float(protected):.2f} relief {relief_text:<6} parcels {parcels:,}"
+            + (f"  ({_visible(who)})" if who else "")
+        )
+
+
+def _run_sites(env: str, *, list_only: bool) -> int:
+    with db.connect("app", environ={"CABLER_ENV": env}) as conn:
+        if not list_only:
+            try:
+                with (
+                    tempfile.TemporaryDirectory(prefix="cabler-sites-") as scratch,
+                    TileFiles(conn, fetch.raw_dir(env), Path(scratch), verify=False) as files,
+                ):
+                    result = sites.survey(conn, files, require_snapshot=True)
+            except (CoreError, TileError) as exc:
+                print(f"ERROR sites: {exc}", file=sys.stderr)
+                return 1
+            for line in sites.format_report(result):
+                print(line)
+        rows = sites.proposal_rows(conn)
+    _print_proposals(rows)
+    return 0
+
+
+def _run_site_decide(env: str, args: argparse.Namespace) -> int:
+    with db.connect("app", environ={"CABLER_ENV": env}) as conn:
+        try:
+            decision_id = sites.record_decision(
+                conn,
+                args.profile,
+                args.key,
+                args.decision,
+                reason=args.reason,
+                reviewer=args.reviewer,
+            )
+        except CoreError as exc:
+            print(f"ERROR site-decide: {exc}", file=sys.stderr)
+            return 1
+        rows = sites.proposal_rows(conn)
+    print(f"decision {decision_id}: {args.profile}/{args.key} -> {args.decision}")
+    _print_proposals([r for r in rows if r[0] == args.profile])
+    return 0
+
+
+def _run_site_package(env: str, profile: str) -> int:
+    with db.connect("app", environ={"CABLER_ENV": env}) as conn:
+        try:
+            with (
+                tempfile.TemporaryDirectory(prefix="cabler-package-") as scratch,
+                TileFiles(conn, fetch.raw_dir(env), Path(scratch), verify=True) as files,
+            ):
+                result = sitepack.write_package(conn, profile, fetch.raw_dir(env).parent, files)
+        except (CoreError, TileError) as exc:
+            print(f"ERROR site-package: {exc}", file=sys.stderr)
+            return 1
+    for line in sitepack.format_report(result):
+        print(line)
+    return 0
+
+
 def _run_decide(env: str, args: argparse.Namespace) -> int:
     with db.connect("app", environ={"CABLER_ENV": env}) as conn:
         try:
@@ -597,6 +677,23 @@ def main(argv: list[str] | None = None) -> int:
     dictionary_cmd.add_argument(
         "--check", action="store_true", help="only compare with the written file; exit 1 if stale"
     )
+    sites_cmd = commands.add_parser("sites", help="survey the benchmark sites, show proposals")
+    sites_cmd.add_argument("name", choices=NAMES)
+    sites_cmd.add_argument(
+        "--list", action="store_true", help="only show the proposals of the newest survey"
+    )
+    site_decide_cmd = commands.add_parser(
+        "site-decide", help="approve or veto a candidate site of the newest survey"
+    )
+    site_decide_cmd.add_argument("name", choices=NAMES)
+    site_decide_cmd.add_argument("profile", help="profile, for example nrw_farmland")
+    site_decide_cmd.add_argument("key", help="square, for example E0331N5621_10k")
+    site_decide_cmd.add_argument("decision", choices=sites.DECISIONS)
+    site_decide_cmd.add_argument("--reason", required=True, help="why, in one sentence")
+    site_decide_cmd.add_argument("--reviewer", required=True, help="who decides")
+    package_cmd = commands.add_parser("site-package", help="write the package of an approved site")
+    package_cmd.add_argument("name", choices=NAMES)
+    package_cmd.add_argument("profile", help="profile, for example nrw_farmland")
     decide_cmd = commands.add_parser("decide", help="record a decision about one substation")
     decide_cmd.add_argument("name", choices=NAMES)
     decide_cmd.add_argument("source", help="source id, for example osm_nrw")
@@ -670,6 +767,15 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.action == "dictionary":
         return _run_dictionary(args.name, check=args.check)
+
+    if args.action == "sites":
+        return _run_sites(args.name, list_only=args.list)
+
+    if args.action == "site-decide":
+        return _run_site_decide(args.name, args)
+
+    if args.action == "site-package":
+        return _run_site_package(args.name, args.profile)
 
     if args.action == "decide":
         return _run_decide(args.name, args)

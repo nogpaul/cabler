@@ -6,7 +6,7 @@ PY := .venv/bin/python
 ENV ?= dev
 
 .DEFAULT_GOAL := help
-.PHONY: help setup env db-up db-down db-psql db-reset migrate migrate-status sources register updates fetch load diff apply tiles catalogue validate review core windcore exit-check queue evaluate places check test-int lock
+.PHONY: help setup env db-up db-down db-psql db-reset migrate migrate-status sources register updates fetch load diff apply tiles catalogue validate review core windcore exit-check dictionary sites site-package queue evaluate places check test-int lock
 
 help: ## show this help
 > @grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-10s %s\n", $$1, $$2}'
@@ -88,6 +88,12 @@ exit-check: ## judge every data layer, store the report, fail on an error ($(ENV
 
 dictionary: ## write docs/data-dictionary.md from the comments in the database ($(ENV))
 > $(PY) -m cabler.pipeline dictionary $(ENV)
+
+sites: ## survey the benchmark sites and show the proposals: make sites [LIST=1] ($(ENV))
+> $(PY) -m cabler.pipeline sites $(ENV) $(if $(LIST),--list,)
+
+site-package: ## write the package of the approved site: make site-package PROFILE=nrw_farmland ($(ENV))
+> $(PY) -m cabler.pipeline site-package $(ENV) $(PROFILE)
 
 queue: ## substations a person should look at: make queue [TIER=A] [LIMIT=20] ($(ENV))
 > $(PY) -m cabler.pipeline queue $(ENV) $(if $(TIER),--tier $(TIER),) $(if $(LIMIT),--limit $(LIMIT),)
