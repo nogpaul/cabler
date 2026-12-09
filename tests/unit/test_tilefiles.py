@@ -18,13 +18,16 @@ SHA = hashlib.sha256(TILE).hexdigest()
 class Catalogue:
     """Answers the two queries of TileFiles: a tile-set row, or the newest snapshot."""
 
-    def __init__(self, tile_path: str | None = None, snapshot: str | None = None) -> None:
+    def __init__(
+        self, tile_path: str | None = None, snapshot: str | None = None, status: str = "fetched"
+    ) -> None:
         self.tile_path = tile_path
         self.snapshot = snapshot
+        self.status = status
 
     def execute(self, query: str, params: Any = None) -> Any:
         if "FROM meta.tile" in query:
-            return Rows([(self.tile_path,)] if self.tile_path else [])
+            return Rows([(self.tile_path, self.status)] if self.tile_path else [])
         assert "FROM meta.source_version" in query
         return Rows([(self.snapshot,)] if self.snapshot else [])
 
@@ -55,6 +58,14 @@ def test_a_tile_of_a_tile_set_is_its_own_file_checked_when_asked(tmp_path: Path)
     with (
         files(tmp_path, Catalogue("dgm/tiles/a.tif")) as found,
         pytest.raises(TileError, match="differs from the catalogue"),
+    ):
+        found.path("dgm", "a.tif", SHA)
+
+
+def test_a_tile_that_is_not_fetched_is_named_with_its_status(tmp_path: Path) -> None:
+    with (
+        files(tmp_path, Catalogue("dgm/tiles/a.tif", status="corrupt")) as found,
+        pytest.raises(TileError, match=r"dgm/a\.tif: the tile is marked corrupt; run tiles"),
     ):
         found.path("dgm", "a.tif", SHA)
 

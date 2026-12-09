@@ -127,6 +127,24 @@ def test_the_terrain_is_one_geotiff_with_no_data_where_a_tile_is_missing(tmp_pat
     assert [t["name"] for t in terrain["tiles"]] == ["t_0_0.tif", "t_1000_1000.tif"]
 
 
+def test_a_square_without_tiles_or_with_too_little_terrain_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(CoreError, match="no terrain tiles cover E0000N0000_2k"):
+        sitepack.write_terrain(Tiles([]), tmp_path / "t.tif", site(), Files(tmp_path))  # type: ignore[arg-type]
+    rows = [tile(tmp_path, 0, 0, 10.0), tile(tmp_path, 1000, 1000, 20.0)]
+    parameters = {
+        "margin_m": 500,
+        "terrain_sources": ["dgm"],
+        "profiles": [{"name": "farm", "minimum": {"terrain_cover": 0.5}}],
+    }
+    with pytest.raises(CoreError, match=r"the terrain covers 46\.88% of E0000N0000_2k"):
+        sitepack.write_terrain(
+            Tiles(rows),  # type: ignore[arg-type]
+            tmp_path / "t.tif",
+            site(parameters=parameters),
+            Files(tmp_path),  # type: ignore[arg-type]
+        )
+
+
 def test_tiles_of_different_pixel_sizes_are_refused(tmp_path: Path) -> None:
     rows = [tile(tmp_path, 0, 0, 1.0), (*tile(tmp_path, 1000, 0, 1.0)[:7], 1.0, 1.0)]
     with pytest.raises(CoreError, match="one square pixel size"):

@@ -21,9 +21,7 @@ import psycopg
 from cabler import load, terrain
 from cabler.tiles import is_safe_name
 
-TILE_SQL = """
-SELECT local_path FROM meta.tile WHERE source_id = %s AND name = %s AND status = 'fetched'
-"""
+TILE_SQL = "SELECT local_path, status FROM meta.tile WHERE source_id = %s AND name = %s"
 
 
 class TileError(Exception):
@@ -78,6 +76,9 @@ class TileFiles:
             msg = f"{name!a}: not a plain file name"
             raise TileError(msg)
         row = self._conn.execute(TILE_SQL, (source_id, name)).fetchone()
+        if row is not None and row[1] != "fetched":
+            msg = f"{source_id}/{name}: the tile is marked {row[1]}; run tiles"
+            raise TileError(msg)
         if row is not None:
             path = self._raw / str(row[0])
             if not path.is_file():

@@ -670,6 +670,9 @@ SELECT rank FROM core.site_candidate WHERE site_run_id = %s AND profile = %s AND
 NEWEST_DECISION_SQL = """
 SELECT max(decision_id) FROM core.site_decision WHERE profile = %s AND site_key = %s
 """
+CURRENT_DECISION_SQL = """
+SELECT site_run_id FROM core.site_decision_current WHERE profile = %s AND site_key = %s
+"""
 DECIDE_SQL = """
 INSERT INTO core.site_decision
     (profile, site_key, decision, reason, reviewer, site_run_id, supersedes_decision_id)
@@ -686,7 +689,12 @@ def record_decision(
     reason: str,
     reviewer: str,
 ) -> int:
-    """Record that a person approves or vetoes a candidate of the newest survey."""
+    """Record that a person approves or vetoes a candidate of the newest survey.
+
+    A square that has a decision but is no longer a candidate of the newest survey (the data or
+    the rules changed) can still be vetoed; the veto names the survey of the earlier decision.
+    Without that, an approved site that dropped out would block every other approval.
+    """
     if decision not in DECISIONS:
         msg = f"decision must be one of {', '.join(DECISIONS)}"
         raise CoreError(msg)
@@ -701,12 +709,18 @@ def record_decision(
                 raise CoreError(msg)
             run_id = int(newest[0])
             row = conn.execute(EXAMINED_SQL, (run_id, profile, key)).fetchone()
-            if row is None:
-                msg = f"{profile}/{key} was not examined by survey {run_id}"
-                raise CoreError(msg)
-            if row[0] is None:
-                msg = f"{profile}/{key} failed the limits of survey {run_id}; it is no candidate"
-                raise CoreError(msg)
+            if row is None or row[0] is None:
+                earlier = conn.execute(CURRENT_DECISION_SQL, (profile, key)).fetchone()
+                if decision == "vetoed" and earlier is not None:
+                    run_id = int(earlier[0])
+                elif row is None:
+                    msg = f"{profile}/{key} was not examined by survey {run_id}"
+                    raise CoreError(msg)
+                else:
+                    msg = (
+                        f"{profile}/{key} failed the limits of survey {run_id}; it is no candidate"
+                    )
+                    raise CoreError(msg)
             previous = conn.execute(NEWEST_DECISION_SQL, (profile, key)).fetchone()
             stored = conn.execute(
                 DECIDE_SQL,
