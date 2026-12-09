@@ -36,6 +36,7 @@ TOP_LEVEL_KEYS = {
     "load",
     "tiles",
     "catalogue",
+    "shares",
 }
 DOWNLOAD_KEYS = {"url", "allowed_hosts", "max_bytes", "format", "probe"}
 PROBES = {"head", "none"}
@@ -51,6 +52,7 @@ LOAD_KINDS = set(LOAD_THEMES)
 TILES_KEYS = {"kind"}
 TILES_KINDS = {"opengeodata_index"}
 CATALOGUE_KEYS = {"kind"}
+SHARES_KEYS = {"source"}
 CATALOGUE_KINDS = {"geotiff"}
 
 
@@ -76,6 +78,7 @@ class SourceSpec:
     probe: str = "head"
     tiles_kind: str | None = None
     catalogue_kind: str | None = None
+    shares: str | None = None  # another source whose fetched files this one reads (other themes)
 
 
 def _text(table: Mapping[str, Any], key: str, origin: str) -> str:
@@ -155,6 +158,21 @@ def _parse_catalogue(table: object, origin: str) -> str | None:
     return kind
 
 
+def _parse_shares(table: object, origin: str) -> str | None:
+    """Validate the optional [shares] table: the source reads the files of another source."""
+    if table is None:
+        return None
+    if not isinstance(table, dict):
+        msg = f"{origin}: [shares] must be a table"
+        raise SourceConfigError(msg)
+    _unknown_keys(table, SHARES_KEYS, origin)
+    parent = _text(table, "source", origin)
+    if not SOURCE_ID.match(parent):
+        msg = f"{origin}: shares.source must be a source id, got {parent!r}"
+        raise SourceConfigError(msg)
+    return parent
+
+
 def parse(data: Mapping[str, Any], origin: str) -> SourceSpec:
     """Validate a parsed TOML document and turn it into a :class:`SourceSpec`."""
     _unknown_keys(data, TOP_LEVEL_KEYS, origin)
@@ -203,6 +221,13 @@ def parse(data: Mapping[str, Any], origin: str) -> SourceSpec:
     load_kind, load_themes = _parse_load(data.get("load"), origin)
     tiles_kind = _parse_tiles(data.get("tiles"), origin)
     catalogue_kind = _parse_catalogue(data.get("catalogue"), origin)
+    shares = _parse_shares(data.get("shares"), origin)
+    if shares is not None and (tiles_kind or catalogue_kind or load_kind is None):
+        msg = (
+            f"{origin}: a source that shares the files of another has a [load] section and "
+            "neither [tiles] nor [catalogue]; those belong to the source that fetches"
+        )
+        raise SourceConfigError(msg)
 
     return SourceSpec(
         source_id=source_id,
@@ -221,6 +246,7 @@ def parse(data: Mapping[str, Any], origin: str) -> SourceSpec:
         probe=probe,
         tiles_kind=tiles_kind,
         catalogue_kind=catalogue_kind,
+        shares=shares,
     )
 
 
@@ -239,8 +265,23 @@ def load_source(path: Path) -> SourceSpec:
 
 
 def load_all(directory: Path = SOURCES_DIR) -> dict[str, SourceSpec]:
-    """Read every ``*.toml`` file in the directory, keyed by source_id."""
-    return {spec.source_id: spec for spec in map(load_source, sorted(directory.glob("*.toml")))}
+    """Read every ``*.toml`` file in the directory, keyed by source_id.
+
+    A source that shares the files of another must name one that exists, fetches for itself and
+    has the same download URL, so that the two cannot drift apart.
+    """
+    specs = {spec.source_id: spec for spec in map(load_source, sorted(directory.glob("*.toml")))}
+    for spec in specs.values():
+        if spec.shares is None:
+            continue
+        parent = specs.get(spec.shares)
+        if parent is None or parent.shares is not None or parent.url != spec.url:
+            msg = (
+                f"{spec.source_id}.toml: shares.source must name a source that fetches for itself "
+                f"and has the same download URL; {spec.shares!r} does not"
+            )
+            raise SourceConfigError(msg)
+    return specs
 
 
 UPSERT = """

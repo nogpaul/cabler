@@ -107,8 +107,17 @@ def _describe(result: checks.CheckResult) -> str:
     )
 
 
+def _own_downloads(selected: list[SourceSpec]) -> list[SourceSpec]:
+    """The selected sources that download for themselves; the others are named and left out."""
+    for spec in selected:
+        if spec.shares is not None:
+            print(f"{spec.source_id:<18} shares the files of {spec.shares}; fetch that source")
+    return [spec for spec in selected if spec.shares is None]
+
+
 def _run_checks(env: str, selected: list[SourceSpec], as_json: bool) -> int:
     results: list[checks.CheckResult] = []
+    selected = _own_downloads(selected) if not as_json else [s for s in selected if not s.shares]
     failures = 0
     with db.connect("app", environ={"CABLER_ENV": env}) as conn:
         conn.autocommit = True
@@ -142,6 +151,7 @@ def _human(size: int | None) -> str:
 
 def _run_fetch(env: str, selected: list[SourceSpec], *, yes: bool, force: bool) -> int:
     failures = 0
+    selected = _own_downloads(selected)
     with db.connect("app", environ={"CABLER_ENV": env}) as conn:
         conn.autocommit = True
         _require_registered(conn, selected, env)
@@ -171,14 +181,18 @@ def _run_fetch(env: str, selected: list[SourceSpec], *, yes: bool, force: bool) 
     return 1 if failures else 0
 
 
-def _run_load(env: str, selected: list[SourceSpec]) -> int:
+def _run_load(
+    env: str, selected: list[SourceSpec], everything: dict[str, SourceSpec] | None = None
+) -> int:
     failures = 0
+    everything = everything or {spec.source_id: spec for spec in selected}
     with db.connect("app", environ={"CABLER_ENV": env}) as conn:
         conn.autocommit = True
         _require_registered(conn, selected, env)
         for spec in selected:
+            parent = everything.get(spec.shares) if spec.shares else None
             try:
-                result = load.load_source(conn, spec, fetch.raw_dir(env))
+                result = load.load_source(conn, spec, fetch.raw_dir(env), parent)
             except (RemoteError, LoadError) as exc:
                 failures += 1
                 print(f"ERROR {spec.source_id}: {exc}", file=sys.stderr)
@@ -719,7 +733,7 @@ def main(argv: list[str] | None = None) -> int:
         return _run_fetch(args.name, selected, yes=args.yes, force=args.force)
 
     if args.action == "load":
-        return _run_load(args.name, _select(specs, args.sources))
+        return _run_load(args.name, _select(specs, args.sources), specs)
 
     if args.action == "diff":
         return _run_diff(args.name, _select(specs, args.sources))
@@ -729,6 +743,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.action == "tiles":
         (tile_spec,) = _select(specs, [args.source])
+        if tile_spec.shares is not None:
+            raise SystemExit(f"{tile_spec.source_id} shares the files of {tile_spec.shares}")
         return _run_tiles(
             args.name,
             tile_spec,

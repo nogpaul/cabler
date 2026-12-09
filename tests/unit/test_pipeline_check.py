@@ -64,9 +64,12 @@ def test_check_prints_one_line_per_source(
     assert pipeline.main(["check", "dev"]) == 0
     out = capsys.readouterr().out
     assert conn.autocommit is True
-    for source_id in sources.load_all():
+    specs = sources.load_all()
+    for source_id in specs:
         assert source_id in out
-    assert out.count("new") == len(sources.load_all())
+    own = [spec for spec in specs.values() if spec.shares is None]
+    assert out.count(" new ") == len(own)
+    assert out.count("shares the files of") == len(specs) - len(own)
 
 
 def test_check_can_print_json(
