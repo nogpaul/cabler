@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import Any
 
 import psycopg
+import rasterio.errors
 
 from cabler import (
     apply,
@@ -481,7 +482,7 @@ def _run_sites(env: str, *, list_only: bool) -> int:
                     TileFiles(conn, fetch.raw_dir(env), Path(scratch), verify=False) as files,
                 ):
                     result = sites.survey(conn, files, require_snapshot=True)
-            except (CoreError, TileError) as exc:
+            except (CoreError, TileError, rasterio.errors.RasterioError, OSError) as exc:
                 print(f"ERROR sites: {exc}", file=sys.stderr)
                 return 1
             for line in sites.format_report(result):
@@ -519,7 +520,7 @@ def _run_site_package(env: str, profile: str) -> int:
                 TileFiles(conn, fetch.raw_dir(env), Path(scratch), verify=True) as files,
             ):
                 result = sitepack.write_package(conn, profile, fetch.raw_dir(env).parent, files)
-        except (CoreError, TileError) as exc:
+        except (CoreError, TileError, rasterio.errors.RasterioError, OSError) as exc:
             print(f"ERROR site-package: {exc}", file=sys.stderr)
             return 1
     for line in sitepack.format_report(result):

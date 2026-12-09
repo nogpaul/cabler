@@ -56,3 +56,14 @@ says. Three ways were considered:
   surface of Phase 2 has to deal with it.
 - A survey takes about two and a half minutes on the full data; a package 15 to 30 seconds. A
   package is 150 to 270 MB, most of it the terrain (Hamburg's model compresses least).
+
+## Amendment (v0.24.1, after the review of the release)
+- An approved site that a later survey no longer ranks can still be vetoed (the veto names the
+  survey of the approval), and while it is approved no other candidate of its profile is proposed
+  (migration 0025). Before, the profile could get stuck.
+- A package is recorded before its folder is moved into place, so a failed move leaves no record;
+  a package without terrain, or with less cover than its profile asks for, is refused; scratch
+  folders of killed runs are removed after an hour.
+- Package files stay read-only for everyone (0o444), as snapshot, tile and tile-set files are:
+  they hold public open data, and read-only is the point. A code-scanning alert that called the
+  mode too permissive was dismissed with this reason.

@@ -17,7 +17,8 @@ make site-package ENV=dev PROFILE=nrw_farmland
 A survey needs the newest substation and wind unit builds (`make core`, `make windcore`), the
 applied land cover, boundaries, protected areas and parcels, and the terrain catalogue. A decision
 is about a candidate of the newest survey; `vetoed` proposes the next candidate of the profile, and
-a second approval in a profile is refused until the first is vetoed.
+a second approval in a profile is refused until the first is vetoed. An approved site that a later
+survey no longer ranks can still be vetoed; until then no other candidate of its profile is proposed.
 
 ## Measurements
 
@@ -58,6 +59,8 @@ Written to `<data>/<env>/sites/<profile>/<square>_<first 12 characters of the ma
 cd <package folder> && sha256sum -c SHA256SUMS
 ```
 
-QGIS and ArcGIS Pro open `site.gpkg` and `terrain.tif` directly. The same data give the same bytes:
+A package is refused when no terrain tile covers the square, or when less of it has heights than
+its profile asks for (`terrain_cover`). Its files are read-only. QGIS and ArcGIS Pro open
+`site.gpkg` and `terrain.tif` directly. The same data give the same bytes:
 a second package of unchanged data is reported as the one that exists. The credit lines in
 `manifest.json` (`attribution`) go on every map made from a package.

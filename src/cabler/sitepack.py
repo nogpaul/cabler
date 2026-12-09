@@ -21,6 +21,7 @@ import json
 import os
 import shutil
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -42,6 +43,7 @@ FORMAT = "cabler-site-package/1"
 GPKG_TIME = "2000-01-01T00:00:00.000Z"  # the time of change a GeoPackage records, fixed
 NODATA = -9999.0
 FILES = ("site.gpkg", "terrain.tif", "manifest.json")
+STALE_S = 3600  # a scratch folder this old was left by a run that was killed
 
 APPROVED_SQL = """
 SELECT d.decision_id, d.reviewer, d.reason, d.decided_at, c.site_run_id, c.site_key, c.state_key,
@@ -368,7 +370,10 @@ def write_terrain(
     if len(sizes) > 1 or any(px != py for px, py in sizes):
         msg = f"the terrain tiles of {site.key} need one square pixel size, not {sorted(sizes)}"
         raise CoreError(msg)
-    pixel = sizes.pop()[0] if sizes else 1.0
+    if not tiles:
+        msg = f"no terrain tiles cover {site.key}; run: catalogue"
+        raise CoreError(msg)
+    pixel = sizes.pop()[0]
     width, height = round((x1 - x0) / pixel), round((y1 - y0) / pixel)
     profile = {
         "driver": "GTiff",
@@ -404,13 +409,35 @@ def write_terrain(
             target.write(part, 1, window=Window(c0, r0, c1 - c0, r1 - r0))
             valid += int(np.count_nonzero(part != NODATA))
             used.append({"source_id": source_id, "name": name, "sha256": sha256})
+    cover = round(valid / float(width * height), 6)
+    limit = terrain_limit(site)
+    if cover < limit:
+        msg = (
+            f"the terrain covers {cover:.2%} of {site.key}, less than the {limit:.0%} of its rules"
+        )
+        raise CoreError(msg)
     return {
         "file": "terrain.tif",
         "pixel_m": pixel,
         "nodata": NODATA,
-        "cover": round(valid / float(width * height), 6),
+        "cover": cover,
         "tiles": used,
     }
+
+
+def terrain_limit(site: Site) -> float:
+    """The smallest terrain cover the profile of the site accepts (0 when it names none)."""
+    for profile in site.parameters.get("profiles", []):
+        if profile.get("name") == site.profile:
+            return float(profile.get("minimum", {}).get("terrain_cover", 0.0))
+    return 0.0
+
+
+def remove_stale(root: Path) -> None:
+    """Remove the scratch folders of runs that were killed before they could clean up."""
+    for folder in root.glob(".partial-*"):
+        if folder.is_dir() and time.time() - folder.stat().st_mtime > STALE_S:
+            shutil.rmtree(folder, ignore_errors=True)
 
 
 def _describe(path: Path) -> dict[str, Any]:
@@ -435,6 +462,7 @@ def write_package(
         site = approved_site(conn, profile)
         root = env_dir / "sites" / profile
         root.mkdir(parents=True, exist_ok=True)
+        remove_stale(root)
         scratch = Path(tempfile.mkdtemp(prefix=".partial-", dir=root))
         try:
             layers, names = write_gpkg(conn, scratch / "site.gpkg", site)
@@ -459,16 +487,31 @@ def write_package(
                     msg = f"{folder} exists but is not recorded; move it away and write it again"
                     raise CoreError(msg)
                 return PackageResult(int(existing[0]), final, digest, layers, terrain, reused=True)
+            # the row first: if the move fails, the transaction takes the row back with it
+            stored = conn.execute(
+                PACKAGE_SQL,
+                (
+                    site.decision_id,
+                    profile,
+                    site.key,
+                    folder,
+                    digest,
+                    json.dumps(manifest["files"]),
+                ),
+            ).fetchone()
             for name in (*FILES, "SHA256SUMS"):
                 os.chmod(scratch / name, 0o444)
-            os.rename(scratch, final)
+            try:
+                os.rename(scratch, final)
+            except OSError as exc:
+                if final.exists():
+                    msg = f"another run wrote {folder} at the same time; it is the same package"
+                else:
+                    msg = f"{folder}: the package could not be moved into place: {exc}"
+                raise CoreError(msg) from exc
         finally:
             if scratch.exists():
                 shutil.rmtree(scratch)
-        stored = conn.execute(
-            PACKAGE_SQL,
-            (site.decision_id, profile, site.key, folder, digest, json.dumps(manifest["files"])),
-        ).fetchone()
     return PackageResult(core.returned_id(stored), final, digest, layers, terrain, reused=False)
 
 

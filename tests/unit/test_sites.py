@@ -303,6 +303,34 @@ def test_only_a_candidate_of_the_newest_survey_can_be_decided(
         )
 
 
+def test_a_square_that_is_no_candidate_any_more_can_still_be_vetoed() -> None:
+    answers: dict[str, Any] = {
+        "max(site_run_id)": [(9,)],
+        "SELECT rank FROM": [(None,)],  # rejected by the newest survey
+        "FROM core.site_decision_current": [(4,)],  # approved after survey 4
+        "INSERT INTO core.site_decision": [(12,)],
+    }
+    conn = Answers(answers)
+    decided = sites.record_decision(
+        conn,  # type: ignore[arg-type]
+        "farm",
+        "E0000N0000_2k",
+        "vetoed",
+        reason="no longer flat",
+        reviewer="P",
+    )
+    assert decided == 12
+    with pytest.raises(CoreError, match="it is no candidate"):  # an approval still needs one
+        sites.record_decision(
+            Answers(answers),  # type: ignore[arg-type]
+            "farm",
+            "E0000N0000_2k",
+            "approved",
+            reason="r",
+            reviewer="P",
+        )
+
+
 @pytest.mark.parametrize(
     ("decision", "reason", "message"),
     [("maybe", "r", "decision must be"), ("vetoed", " ", "a reason and a reviewer")],

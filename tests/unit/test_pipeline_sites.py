@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import rasterio.errors
 
 from cabler import pipeline, sitepack, sites
 from cabler.core import CoreError
@@ -91,6 +92,26 @@ def test_a_refused_survey_exits_with_one(
     code, _, err = run(["sites", "dev"], capsys)
     assert code == 1
     assert "ERROR sites: no wind unit build; run: windcore" in err
+
+
+def test_an_unreadable_tile_ends_with_a_message_not_a_traceback(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def unreadable(conn: Any, files: Any, **kwargs: Any) -> Any:
+        raise rasterio.errors.RasterioIOError("t.tif: not recognized as a supported file format")
+
+    monkeypatch.setattr(pipeline.sites, "survey", unreadable)
+    code, _, err = run(["sites", "dev"], capsys)
+    assert code == 1
+    assert "ERROR sites: t.tif: not recognized" in err
+
+    def full(*args: Any) -> Any:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(pipeline.sitepack, "write_package", full)
+    code, _, err = run(["site-package", "dev", "farm"], capsys)
+    assert code == 1
+    assert "ERROR site-package: [Errno 28] No space left on device" in err
 
 
 def test_a_decision_is_recorded_and_the_proposals_of_its_profile_are_shown(
