@@ -105,6 +105,11 @@ def test_missing_names_everything_without_a_description() -> None:
     ]
 
 
+def test_only_functions_that_belong_to_an_extension_are_left_out() -> None:
+    # pg_depend holds rows of every catalogue; an object id is unique only within its catalogue
+    assert "d.classid = 'pg_proc'::regclass AND d.objid = p.oid" in dictionary.FUNCTION_SQL
+
+
 def documented() -> Dictionary:
     column = Column("source_id", "text", True, "Id | key.")
     return Dictionary(
