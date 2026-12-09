@@ -1,0 +1,22 @@
+source_id = "osm_nrw_lines"
+title = "OpenStreetMap extract, Nordrhein-Westfalen: roads, railways and waterways as lines"
+publisher = "OpenStreetMap contributors, extract by Geofabrik"
+licence_id = "ODbL-1.0"
+licence_url = "https://opendatacommons.org/licenses/odbl/1-0/"
+attribution = "© OpenStreetMap contributors"
+homepage = "https://download.geofabrik.de/europe/germany/nordrhein-westfalen.html"
+
+# The files are those of osm_nrw (fetched there, read here for other themes): same download.
+[download]
+url = "https://download.geofabrik.de/europe/germany/nordrhein-westfalen-latest.osm.pbf"
+allowed_hosts = ["download.geofabrik.de"]
+max_bytes = 1_500_000_000
+format = "osm.pbf"
+
+[shares]
+source = "osm_nrw"
+
+# Ways only: the areas of roads and waters come from the cadastre.
+[load]
+kind = "osm_pbf"
+themes = ["transport", "water"]

@@ -1,0 +1,18 @@
+source_id = "hamburg_flood_zones"
+title = "Überschwemmungsgebiete Hamburg (flood zones), WFS, GML 3.2"
+publisher = "Freie und Hansestadt Hamburg, Behörde für Umwelt, Klima, Energie und Agrarwirtschaft (BUKEA)"
+licence_id = "dl-de/by-2-0"
+licence_url = "https://www.govdata.de/dl-de/by-2-0"
+attribution = "Freie und Hansestadt Hamburg, Behörde für Umwelt, Klima, Energie und Agrarwirtschaft (BUKEA), dl-de/by-2-0"
+homepage = "https://suche.transparenz.hamburg.de/dataset?q=%C3%9Cberschwemmungsgebiete%20Hamburg"
+
+[download]
+url = "https://geodienste.hamburg.de/HH_WFS_UESG?SERVICE=WFS&VERSION=2.0.0&REQUEST=GetFeature&TYPENAMES=de.hh.up:ueberschwemmungsgebiete&SRSNAME=urn:ogc:def:crs:EPSG::25832&OUTPUTFORMAT=application%2Fgml%2Bxml%3B%20version%3D3.2"
+allowed_hosts = ["geodienste.hamburg.de"]
+max_bytes = 100_000_000
+format = "gml"
+probe = "none"
+
+[load]
+kind = "ogr"
+themes = ["flood_zone_hh"]

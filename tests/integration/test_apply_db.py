@@ -134,13 +134,44 @@ def test_the_first_snapshot_fills_staging_and_the_next_one_keeps_history(tmp_pat
 
 
 def test_a_source_without_the_power_theme_cannot_be_applied() -> None:
-    spec = dataclasses.replace(make_spec(), load_themes=("water",))
+    spec = dataclasses.replace(make_spec(), load_themes=("landuse",))
     with (
         db.connect("app") as conn,
         conn.transaction(force_rollback=True),
         pytest.raises(ApplyError, match="power theme"),
     ):
         apply.apply_source(conn, spec)
+
+
+def test_roads_railways_and_waterways_are_staged_as_lines(tmp_path: Path) -> None:
+    spec = dataclasses.replace(
+        make_spec(),
+        source_id="itest_lines",
+        url="https://download.geofabrik.de/test/lines_mini.osm",
+        load_themes=("transport", "water"),
+    )
+    publisher = Publisher()
+    publisher.release("lines_mini.osm", '"l1"')
+    with db.connect("app") as conn, conn.transaction(force_rollback=True):
+        sources.register(conn, spec)
+        fetch.fetch_source(conn, publisher.client, spec, tmp_path)
+        loaded = load.load_source(conn, spec, tmp_path)
+        assert loaded.counts == {"lines": 3}  # no points, no areas, no power line
+        diff.diff_source(conn, spec)
+        (step,) = apply.apply_source(conn, spec).steps
+        assert step.kinds == {"road": 1, "railway": 1, "waterway": 1}
+        assert step.flags == {"level_unparsable": 1}
+        rows = conn.execute(
+            "SELECT osm_key, kind, class, ref, bridge, tunnel, level, osm_version,"
+            " ST_GeometryType(geom), ST_SRID(geom), length_m > 500"
+            " FROM staging.osm_line_current WHERE source_id = %s ORDER BY 1",
+            (spec.source_id,),
+        ).fetchall()
+        assert rows == [
+            ("w20", "road", "motorway", "A 7", True, False, 1, 4, "ST_LineString", 25832, True),
+            ("w21", "railway", "rail", None, False, True, -1, 1, "ST_LineString", 25832, True),
+            ("w22", "waterway", "ditch", None, False, True, None, 1, "ST_LineString", 25832, True),
+        ]
 
 
 @pytest.mark.parametrize(

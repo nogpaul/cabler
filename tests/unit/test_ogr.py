@@ -196,13 +196,27 @@ def test_the_documented_themes_cover_land_cover_parcels_places_and_the_protected
         "district",
         "land_cover",
         "parcel",
+        "land_use",
+        "building",
         "nature_reserve",
         "habitat_area",
         "bird_area",
         "national_park",
         "landscape_area",
+        "nature_park",
+        "biosphere_zone",
+        "natural_monument",
+        "water_protection_nrw",
+        "flood_designated_nrw",
+        "flood_provisional_nrw",
+        "flood_determined_nrw",
+        "flood_historical_nrw",
+        "water_protection_hh",
+        "flood_zone_hh",
     }
     assert ogr.THEMES["land_cover"].unpack
+    assert ogr.THEMES["land_use"].unpack
+    assert ogr.THEMES["building"].unpack
 
 
 def test_a_member_that_unpacks_to_more_than_the_limit_is_refused(

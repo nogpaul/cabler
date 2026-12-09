@@ -2,12 +2,15 @@
 
 GDAL has no NAS driver here, and its generic GML driver returns only the label point of a parcel
 (``objektkoordinaten``), not its outline (``position``). This reader streams every part straight
-from the zip, one parcel at a time, and builds the outline itself: a surface with one polygon
-patch whose rings are chains of curve members, each a straight segment or a circular arc through
-three points. Arcs are replaced by short straight segments that stay within 5 mm of the arc.
+from the zip, one object at a time, and builds the outline itself: a surface (or a multi-surface
+of several) with one polygon patch whose rings are chains of curve members, each a straight
+segment or a circular arc through three points. Arcs are replaced by short straight segments that
+stay within 5 mm of the arc.
 
-Every parcel becomes a :class:`cabler.features.Feature` whose attributes are the values of the
-file as text and whose geometry is a MultiPolygon in EPSG:25832.
+Three themes are read: parcels (``AX_Flurstueck``), actual land use (the 26 object types of the
+AAA groups settlement, traffic, vegetation and water) and buildings (``AX_Gebaeude``). Every object
+becomes a :class:`cabler.features.Feature` whose attributes are the values of the file as text and
+whose geometry is a MultiPolygon in EPSG:25832.
 """
 
 from __future__ import annotations
@@ -16,7 +19,7 @@ import io
 import math
 import struct
 import zipfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import IO
 from xml.etree.ElementTree import Element
@@ -28,7 +31,38 @@ from cabler.features import Feature
 SRS = {"urn:adv:crs:ETRS89_UTM32": 25832}
 ARC_TOLERANCE = 0.005  # metres between an arc and its straight segments
 MAX_PART_BYTES = 1 << 30  # one XML part may not unpack to more than this
-THEMES = {"parcel": "parcel_nas"}  # theme -> name under which the features are stored
+# theme -> name under which the features are stored
+THEMES = {"parcel": "parcel_nas", "land_use": "land_use_nas", "building": "building_nas"}
+LAND_USE_TYPES = frozenset(
+    {
+        "AX_Wohnbauflaeche",
+        "AX_IndustrieUndGewerbeflaeche",
+        "AX_Halde",
+        "AX_Bergbaubetrieb",
+        "AX_TagebauGrubeSteinbruch",
+        "AX_FlaecheGemischterNutzung",
+        "AX_FlaecheBesondererFunktionalerPraegung",
+        "AX_SportFreizeitUndErholungsflaeche",
+        "AX_Friedhof",
+        "AX_Strassenverkehr",
+        "AX_Weg",
+        "AX_Platz",
+        "AX_Bahnverkehr",
+        "AX_Flugverkehr",
+        "AX_Schiffsverkehr",
+        "AX_Landwirtschaft",
+        "AX_Wald",
+        "AX_Gehoelz",
+        "AX_Heide",
+        "AX_Moor",
+        "AX_Sumpf",
+        "AX_UnlandVegetationsloseFlaeche",
+        "AX_Fliessgewaesser",
+        "AX_Hafenbecken",
+        "AX_StehendesGewaesser",
+        "AX_Meer",
+    }
+)
 
 
 class NasError(Exception):
@@ -100,6 +134,32 @@ def arc_points(
     return [*points, p3]
 
 
+def circle_points(
+    p1: tuple[float, float], p2: tuple[float, float], p3: tuple[float, float]
+) -> list[tuple[float, float]]:
+    """A full circle through three points as a closed ring that starts and ends in p1."""
+    first = arc_points(p1, p2, p3)  # p1 -> p2 -> p3
+    if first == [p3]:  # the points are on a line: no circle
+        msg = "a circle through three points on a line"
+        raise NasError(msg)
+    # the rest of the circle: from p3 through the point opposite p2 back to p1
+    centre = _centre(p1, p2, p3)
+    opposite = (2 * centre[0] - p2[0], 2 * centre[1] - p2[1])
+    return [p1, *first, *arc_points(p3, opposite, p1)]
+
+
+def _centre(
+    p1: tuple[float, float], p2: tuple[float, float], p3: tuple[float, float]
+) -> tuple[float, float]:
+    ox, oy = p1
+    bx, by = p2[0] - ox, p2[1] - oy
+    cx, cy = p3[0] - ox, p3[1] - oy
+    d = 2 * (bx * cy - cx * by)
+    ux = (cy * (bx**2 + by**2) - by * (cx**2 + cy**2)) / d
+    uy = (bx * (cx**2 + cy**2) - cx * (bx**2 + by**2)) / d
+    return ox + ux, oy + uy
+
+
 def pairs(pos_list: str, where: str) -> list[tuple[float, float]]:
     numbers = pos_list.split()
     if len(numbers) % 2 or len(numbers) < 4:
@@ -113,9 +173,14 @@ def pairs(pos_list: str, where: str) -> list[tuple[float, float]]:
     return list(zip(values[0::2], values[1::2], strict=True))
 
 
-def ring(element: Element, where: str) -> list[tuple[float, float]]:
-    """The closed ring of a ``gml:Ring``: its curve members joined end to start."""
+def ring(element: Element, where: str, *, keep_mid: bool = False) -> list[tuple[float, float]]:
+    """The closed ring of a ``gml:Ring``: its curve members joined end to start.
+
+    A very flat arc becomes one straight segment. A sliver made of such an arc and one line would
+    then have no area left; that ring is read again with the middle point of every arc kept.
+    """
     points: list[tuple[float, float]] = []
+    arcs = 0
     for member in element:
         if local(member.tag) != "curveMember":
             continue
@@ -129,8 +194,16 @@ def ring(element: Element, where: str) -> list[tuple[float, float]]:
             if kind == "LineStringSegment":
                 new = coords
             elif kind == "Arc" and len(coords) == 3:
+                arcs += 1
                 new = arc_points(*coords)
+                if keep_mid and new == [coords[2]]:
+                    new = [coords[1], coords[2]]
                 new.insert(0, coords[0])
+            elif kind == "Circle" and len(coords) == 3:
+                try:
+                    new = circle_points(*coords)
+                except NasError as exc:
+                    raise NasError(f"{where}: {exc}") from exc
             else:
                 msg = f"{where}: a segment of kind {kind} with {len(coords)} points"
                 raise NasError(msg)
@@ -138,6 +211,8 @@ def ring(element: Element, where: str) -> list[tuple[float, float]]:
                 msg = f"{where}: the segments of a ring do not join up"
                 raise NasError(msg)
             points.extend(new if not points else new[1:])
+    if len(points) < 4 and arcs and not keep_mid and points and points[0] == points[-1]:
+        return ring(element, where, keep_mid=True)
     if len(points) < 4 or points[0] != points[-1]:
         msg = f"{where}: a ring that is not closed"
         raise NasError(msg)
@@ -145,15 +220,29 @@ def ring(element: Element, where: str) -> list[tuple[float, float]]:
 
 
 def outline(position: Element, where: str) -> tuple[bytes, int]:
-    """WKB (MultiPolygon, one polygon) and SRID of a ``position`` element."""
+    """WKB (MultiPolygon) and SRID of a ``position`` element: a surface or a multi-surface."""
     surface = child(position, "Surface")
-    if surface is None:
+    multi = child(position, "MultiSurface")
+    if surface is not None:
+        name, surfaces = surface.attrib.get("srsName", ""), [surface]
+    elif multi is not None:
+        name = multi.attrib.get("srsName", "")
+        surfaces = [item[0] for item in multi if local(item.tag) == "surfaceMember" and len(item)]
+        if not surfaces or any(local(s.tag) != "Surface" for s in surfaces):
+            msg = f"{where}: a multi-surface whose members are not surfaces"
+            raise NasError(msg)
+    else:
         msg = f"{where}: the position is not a surface"
         raise NasError(msg)
-    name = surface.attrib.get("srsName", "")
     if name not in SRS:
         msg = f"{where}: the coordinate system {name!r} is not known"
         raise NasError(msg)
+    polygons = [_polygon(s, where) for s in surfaces]
+    return struct.pack("<BII", 1, 6, len(polygons)) + b"".join(polygons), SRS[name]
+
+
+def _polygon(surface: Element, where: str) -> bytes:
+    """WKB of the one polygon of a ``gml:Surface``."""
     patches = descend(surface, "patches")
     found = [p for p in patches if local(p.tag) == "PolygonPatch"] if patches is not None else []
     if len(found) > 1:
@@ -172,7 +261,7 @@ def outline(position: Element, where: str) -> tuple[bytes, int]:
     body = struct.pack("<BII", 1, 3, len(rings))
     for points in rings:
         body += struct.pack("<I", len(points)) + b"".join(struct.pack("<dd", *p) for p in points)
-    return struct.pack("<BII", 1, 6, 1) + body, SRS[name]
+    return body
 
 
 def parcel(element: Element) -> Feature | None:
@@ -215,8 +304,64 @@ def parcel(element: Element) -> Feature | None:
     return Feature(THEMES["parcel"], key, attributes, wkb, srid)
 
 
+def _leaves(element: Element) -> dict[str, str | None]:
+    """The simple values of an object: its direct children that hold text and no elements."""
+    values: dict[str, str | None] = {}
+    for item in element:
+        name = local(item.tag)
+        if len(item) == 0 and name not in values and name != "position":
+            values[name] = text_of(item)
+    return values
+
+
+def _object(element: Element, stored_as: str, extra: dict[str, str | None]) -> Feature:
+    """A land-use or building object, keyed by its GML id, with its simple values."""
+    gml_id = next((v for k, v in element.attrib.items() if local(k) == "id"), None)
+    if not gml_id:
+        msg = f"a {local(element.tag)} without a GML id"
+        raise NasError(msg)
+    attributes = {
+        "gml_id": gml_id,
+        **extra,
+        **_leaves(element),
+        "beginnt": text_of(
+            descend(element, "lebenszeitintervall", "AA_Lebenszeitintervall", "beginnt")
+        ),
+    }
+    position = child(element, "position")
+    if position is None:
+        return Feature(stored_as, gml_id, attributes)
+    wkb, srid = outline(position, gml_id)
+    return Feature(stored_as, gml_id, attributes, wkb, srid)
+
+
+def land_use(element: Element) -> Feature:
+    """The feature of one actual-land-use object; its object type is its class."""
+    return _object(element, THEMES["land_use"], {"objektart": local(element.tag)})
+
+
+def building(element: Element) -> Feature:
+    """The feature of one ``AX_Gebaeude`` element."""
+    return _object(element, THEMES["building"], {"objektart": local(element.tag)})
+
+
+def _handler(name: str, themes: frozenset[str]) -> Callable[[Element], Feature | None] | None:
+    if name == "AX_Flurstueck" and "parcel" in themes:
+        return parcel
+    if name in LAND_USE_TYPES and "land_use" in themes:
+        return land_use
+    if name == "AX_Gebaeude" and "building" in themes:
+        return building
+    return None
+
+
 def parcels(source: bytes | IO[bytes]) -> Iterator[Feature]:
-    """The parcels of one XML part. Each ``member`` is released as soon as it was read."""
+    """The parcels of one XML part."""
+    return objects(source, frozenset({"parcel"}))
+
+
+def objects(source: bytes | IO[bytes], themes: frozenset[str]) -> Iterator[Feature]:
+    """The objects of the themes in one XML part. Each ``member`` is released once it was read."""
     handle = io.BytesIO(source) if isinstance(source, bytes) else source
     stack: list[Element] = []
     for event, element in ElementTree.iterparse(handle, events=("start", "end")):
@@ -227,8 +372,9 @@ def parcels(source: bytes | IO[bytes]) -> Iterator[Feature]:
         if local(element.tag) != "member":
             continue
         for item in element:
-            if local(item.tag) == "AX_Flurstueck":
-                feature = parcel(item)
+            handler = _handler(local(item.tag), themes)
+            if handler is not None:
+                feature = handler(item)
                 if feature is not None:
                     yield feature
         element.clear()
@@ -237,7 +383,7 @@ def parcels(source: bytes | IO[bytes]) -> Iterator[Feature]:
 
 
 def read_export(path: Path, themes: tuple[str, ...]) -> Iterator[Feature]:
-    """All parcels of an export zip, part by part. A repeated parcel key is an error."""
+    """All objects of the themes in an export zip, part by part. A repeated key is an error."""
     unknown = [name for name in themes if name not in THEMES]
     if unknown:
         msg = f"unknown themes {unknown}; known: {sorted(THEMES)}"
@@ -247,7 +393,8 @@ def read_export(path: Path, themes: tuple[str, ...]) -> Iterator[Feature]:
     except zipfile.BadZipFile as exc:
         msg = f"{path} is not a zip file"
         raise NasError(msg) from exc
-    seen: set[str] = set()
+    seen: set[tuple[str, str]] = set()
+    wanted = frozenset(themes)
     with archive:
         parts = sorted(n for n in archive.namelist() if n.lower().endswith(".xml"))
         if not parts:
@@ -259,11 +406,11 @@ def read_export(path: Path, themes: tuple[str, ...]) -> Iterator[Feature]:
                 raise NasError(msg)
             try:
                 with archive.open(part) as handle:
-                    for feature in parcels(handle):
-                        if feature.key in seen:
-                            msg = f"{part}: the parcel {feature.key} occurs twice"
+                    for feature in objects(handle, wanted):
+                        if (feature.layer, feature.key) in seen:
+                            msg = f"{part}: the object {feature.key} occurs twice"
                             raise NasError(msg)
-                        seen.add(feature.key)
+                        seen.add((feature.layer, feature.key))
                         yield feature
             except zipfile.BadZipFile as exc:  # the checksum is verified when the part ends
                 msg = f"{part}: the part is damaged ({exc})"

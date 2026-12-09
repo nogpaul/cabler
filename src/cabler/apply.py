@@ -20,7 +20,7 @@ from typing import Any
 
 import psycopg
 
-from cabler import polygon_sql, runs
+from cabler import osm, polygon_sql, runs
 from cabler.sources import SourceSpec
 
 PENDING_SQL = """
@@ -83,6 +83,72 @@ CROSS JOIN LATERAL (
 WHERE c.version_id = %(version)s
   AND c.change IN ('added', 'changed')
   AND o.power IS NOT NULL
+"""
+# Roads, railways and waterways (ways only). bridge and tunnel count unless tagged no; culverts
+# are tunnels in OSM. layer is the vertical order, a whole number.
+LINE_CLOSE_SQL = """
+UPDATE staging.osm_line_feature f
+SET valid_to_version_id = %(version)s
+FROM raw.osm_change c
+WHERE c.version_id = %(version)s
+  AND c.layer = 'lines'
+  AND c.change IN ('changed', 'removed')
+  AND f.source_id = %(source)s
+  AND f.osm_key = c.osm_key
+  AND f.valid_to_version_id IS NULL
+"""
+LINE_OPEN_SQL = """
+INSERT INTO staging.osm_line_feature
+    (source_id, osm_key, valid_from_version_id, kind, class, name, ref, bridge, tunnel, level,
+     length_m, qa_flags, osm_version, osm_timestamp, geom)
+SELECT %(source)s, o.osm_key, %(version)s, k.kind, k.class, o.name, o.ref,
+       coalesce(t.bridge NOT IN ('no', 'false', '0'), false),
+       coalesce(t.tunnel NOT IN ('no', 'false', '0'), false),
+       CASE WHEN t.level ~ '^-?[0-9]{1,2}$' THEN t.level::smallint END,
+       round(ST_Length(g.geom)::numeric, 2),
+       array_remove(ARRAY[
+           CASE WHEN t.level IS NOT NULL AND t.level !~ '^-?[0-9]{1,2}$'
+                THEN 'level_unparsable' END,
+           CASE WHEN NOT g.valid THEN 'geometry_repaired' END
+       ], NULL),
+       o.osm_version, o.osm_timestamp, g.geom
+FROM raw.osm_change c
+JOIN raw.osm_object o
+  ON o.version_id = c.version_id AND o.layer = c.layer AND o.osm_key = c.osm_key
+CROSS JOIN LATERAL (
+    SELECT CASE WHEN o.highway IS NOT NULL THEN 'road'
+                WHEN o.railway IS NOT NULL THEN 'railway'
+                WHEN o.waterway IS NOT NULL THEN 'waterway' END AS kind,
+           coalesce(o.highway, o.railway, o.waterway) AS class
+) k
+CROSS JOIN LATERAL (
+    SELECT staging.osm_tag(o.other_tags, 'bridge') AS bridge,
+           staging.osm_tag(o.other_tags, 'tunnel') AS tunnel,
+           staging.osm_tag(o.other_tags, 'layer') AS level
+) t
+CROSS JOIN LATERAL (
+    SELECT ST_IsValid(r) AS valid, CASE WHEN ST_IsValid(r) THEN r ELSE ST_MakeValid(r) END AS geom
+    FROM (SELECT ST_Transform(o.geom, 25832) AS r) s
+) g
+WHERE c.version_id = %(version)s
+  AND c.layer = 'lines'
+  AND c.change IN ('added', 'changed')
+  AND k.kind IS NOT NULL
+"""
+LINE_CURRENT_SQL = """
+SELECT count(*) FROM staging.osm_line_feature
+WHERE source_id = %s AND valid_to_version_id IS NULL
+"""
+LINE_KINDS_SQL = """
+SELECT kind, count(*) FROM staging.osm_line_feature
+WHERE source_id = %s AND valid_to_version_id IS NULL
+GROUP BY kind
+"""
+LINE_FLAGS_SQL = """
+SELECT flag, count(*)
+FROM staging.osm_line_feature, unnest(qa_flags) AS flag
+WHERE source_id = %s AND valid_to_version_id IS NULL
+GROUP BY flag
 """
 CURRENT_SQL = """
 SELECT count(*) FROM staging.osm_power_feature
@@ -205,6 +271,14 @@ class _Statements:
 OSM_STATEMENTS = _Statements(
     CLOSE_SQL, OPEN_SQL, CURRENT_SQL, KINDS_SQL, FLAGS_SQL, "ANALYZE staging.osm_power_feature"
 )
+OSM_LINE_STATEMENTS = _Statements(
+    LINE_CLOSE_SQL,
+    LINE_OPEN_SQL,
+    LINE_CURRENT_SQL,
+    LINE_KINDS_SQL,
+    LINE_FLAGS_SQL,
+    "ANALYZE staging.osm_line_feature",
+)
 WIND_STATEMENTS = _Statements(
     WIND_CLOSE_SQL,
     WIND_OPEN_SQL,
@@ -228,6 +302,30 @@ PROTECTED_STATEMENTS = _Statements(
     polygon_sql.PROTECTED_KINDS_SQL,
     polygon_sql.PROTECTED_FLAGS_SQL,
     "ANALYZE staging.protected_area",
+)
+RESTRICTION_STATEMENTS = _Statements(
+    polygon_sql.RESTRICTION_CLOSE_SQL,
+    polygon_sql.RESTRICTION_OPEN_SQL,
+    polygon_sql.RESTRICTION_CURRENT_SQL,
+    polygon_sql.RESTRICTION_KINDS_SQL,
+    polygon_sql.RESTRICTION_FLAGS_SQL,
+    "ANALYZE staging.restriction_area",
+)
+LAND_USE_STATEMENTS = _Statements(
+    polygon_sql.LAND_USE_CLOSE_SQL,
+    polygon_sql.LAND_USE_OPEN_SQL,
+    polygon_sql.LAND_USE_CURRENT_SQL,
+    polygon_sql.LAND_USE_KINDS_SQL,
+    polygon_sql.LAND_USE_FLAGS_SQL,
+    "ANALYZE staging.land_use",
+)
+BUILDING_STATEMENTS = _Statements(
+    polygon_sql.BUILDING_CLOSE_SQL,
+    polygon_sql.BUILDING_OPEN_SQL,
+    polygon_sql.BUILDING_CURRENT_SQL,
+    polygon_sql.BUILDING_KINDS_SQL,
+    polygon_sql.BUILDING_FLAGS_SQL,
+    "ANALYZE staging.building",
 )
 ADMIN_STATEMENTS = _Statements(
     polygon_sql.ADMIN_CLOSE_SQL,
@@ -259,6 +357,8 @@ def _statements_for(spec: SourceSpec) -> _Statements:
     themes = set(spec.load_themes)
     if spec.load_kind == "osm_pbf" and "power" in themes:
         return OSM_STATEMENTS
+    if spec.load_kind == "osm_pbf" and themes and themes <= osm.LINE_THEMES:
+        return OSM_LINE_STATEMENTS
     if spec.load_kind == "mastr_xml" and "wind" in themes:
         return WIND_STATEMENTS
     if spec.load_kind == "ogr" and themes == {"land_cover"}:
@@ -271,10 +371,16 @@ def _statements_for(spec: SourceSpec) -> _Statements:
         return PROTECTED_STATEMENTS
     if spec.load_kind == "ogr" and themes and themes <= set(polygon_sql.ADMIN_LEVELS):
         return ADMIN_STATEMENTS
+    if spec.load_kind == "ogr" and themes and themes <= set(polygon_sql.RESTRICTION_LAYERS):
+        return RESTRICTION_STATEMENTS
+    if spec.load_kind in ("ogr", "nas_gml") and themes == {"land_use"}:
+        return LAND_USE_STATEMENTS
+    if spec.load_kind in ("ogr", "nas_gml") and themes == {"building"}:
+        return BUILDING_STATEMENTS
     msg = (
         f"{spec.source_id}: no applier for this source; known: OSM sources with the power "
         "theme, MaStR sources with the wind theme, land cover, parcels, the protected-area "
-        "themes and the administrative-area themes"
+        "themes, the administrative-area themes, the water-law themes, land use and buildings"
     )
     raise ApplyError(msg)
 

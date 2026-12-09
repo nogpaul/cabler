@@ -1,0 +1,18 @@
+source_id = "nrw_flood_zones"
+title = "Überschwemmungsgebiete NRW (flood zones), Shape"
+publisher = "Land Nordrhein-Westfalen, Landesamt für Natur, Umwelt und Klima (LANUK)"
+licence_id = "dl-de/zero-2-0"
+licence_url = "https://www.govdata.de/dl-de/zero-2-0"
+attribution = "Land NRW (dl-de/zero-2-0)"
+homepage = "https://www.opengeodata.nrw.de/produkte/umwelt_klima/wasser/hochwasser/uesg/"
+
+[download]
+url = "https://www.opengeodata.nrw.de/produkte/umwelt_klima/wasser/hochwasser/uesg/uesg_EPSG25832_Shape.zip"
+allowed_hosts = ["www.opengeodata.nrw.de"]
+max_bytes = 300_000_000
+format = "zip"
+
+# Four files, one per legal status: designated, provisional, determined and the Prussian survey.
+[load]
+kind = "ogr"
+themes = ["flood_designated_nrw", "flood_provisional_nrw", "flood_determined_nrw", "flood_historical_nrw"]

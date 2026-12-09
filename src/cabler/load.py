@@ -197,7 +197,7 @@ def _load_osm(
 ) -> dict[str, int]:
     counts = {
         layer: store(conn, version_id, read_layer(path, layer, spec.load_themes))
-        for layer in osm.LAYERS
+        for layer in osm.layers_for(spec.load_themes)
     }
     # Fresh statistics, so that the diff and apply queries that follow get a sound plan.
     conn.execute("ANALYZE raw.osm_object")
@@ -239,6 +239,9 @@ def _feature_counts(conn: psycopg.Connection[Any], version_id: int) -> dict[str,
     ).fetchall()
     return {str(layer): int(count) for layer, count in rows}
 
+
+# What the readers raise for a file that is not what the source says it is.
+READER_ERRORS = (ogr.OgrError, nas.NasError, mastr.MastrError, tileset.TileSetError)
 
 LOADERS: dict[str, Callable[[psycopg.Connection[Any], int, Path, SourceSpec], dict[str, int]]] = {
     "osm_pbf": _load_osm,
@@ -302,7 +305,10 @@ def load_source(
                 )
                 raise LoadError(msg)
             with conn.transaction():
-                counts = LOADERS[str(spec.load_kind)](conn, version_id, path, spec)
+                try:
+                    counts = LOADERS[str(spec.load_kind)](conn, version_id, path, spec)
+                except READER_ERRORS as exc:
+                    raise LoadError(f"{spec.source_id}: {exc}") from exc
                 conn.execute(
                     "UPDATE meta.source_version SET status = 'loaded' WHERE version_id = %s",
                     (version_id,),

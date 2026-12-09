@@ -59,9 +59,33 @@ def test_a_source_without_a_loader_cannot_be_applied(make_spec: SpecFactory) -> 
 
 
 def test_a_source_without_the_power_theme_cannot_be_applied(make_spec: SpecFactory) -> None:
-    spec = make_spec(load_kind="osm_pbf", load_themes=("water",))
+    spec = make_spec(load_kind="osm_pbf", load_themes=("landuse",))
     with pytest.raises(ApplyError, match="power theme"):
         apply.apply_source(FakeConnection(None), spec)  # type: ignore[arg-type]
+
+
+def test_roads_railways_and_waterways_have_an_applier_of_their_own(make_spec: SpecFactory) -> None:
+    for themes in (("transport",), ("water",), ("transport", "water")):
+        spec = make_spec(load_kind="osm_pbf", load_themes=themes)
+        assert apply._statements_for(spec) is apply.OSM_LINE_STATEMENTS
+    mixed = make_spec(load_kind="osm_pbf", load_themes=("transport", "landuse"))
+    with pytest.raises(ApplyError, match="no applier"):
+        apply._statements_for(mixed)
+
+
+def test_water_law_land_use_and_buildings_have_appliers(make_spec: SpecFactory) -> None:
+    flood = make_spec(load_kind="ogr", load_themes=("flood_designated_nrw", "flood_zone_hh"))
+    assert apply._statements_for(flood) is apply.RESTRICTION_STATEMENTS
+    for kind in ("ogr", "nas_gml"):
+        land_use = make_spec(load_kind=kind, load_themes=("land_use",))
+        assert apply._statements_for(land_use) is apply.LAND_USE_STATEMENTS
+        building = make_spec(load_kind=kind, load_themes=("building",))
+        assert apply._statements_for(building) is apply.BUILDING_STATEMENTS
+    both = make_spec(load_kind="ogr", load_themes=("land_use", "building"))
+    with pytest.raises(ApplyError, match="no applier"):
+        apply._statements_for(both)
+    parks = make_spec(load_kind="ogr", load_themes=("nature_park", "biosphere_zone"))
+    assert apply._statements_for(parks) is apply.PROTECTED_STATEMENTS
 
 
 def test_the_administrative_themes_have_an_applier_of_their_own(make_spec: SpecFactory) -> None:

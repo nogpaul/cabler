@@ -1,0 +1,21 @@
+source_id = "alkis_hamburg_land_use"
+title = "ALKIS Hamburg, Liegenschaftskarte ausgewählte Daten: actual land use (tatsächliche Nutzung), NAS-GML"
+publisher = "Freie und Hansestadt Hamburg, Landesbetrieb Geoinformation und Vermessung (LGV)"
+licence_id = "dl-de/by-2-0"
+licence_url = "https://www.govdata.de/dl-de/by-2-0"
+attribution = "Freie und Hansestadt Hamburg, Landesbetrieb Geoinformation und Vermessung (LGV), dl-de/by-2-0"
+homepage = "https://suche.transparenz.hamburg.de/dataset/alkis-ausgewaehlte-daten-hamburg5"
+
+# The files are those of alkis_hamburg (fetched there, read here for another theme): same download.
+[download]
+url = "https://daten-hamburg.de/opendata/ALKIS_Liegenschaftskarte/ALKIS_Liegenschaftskarte_ausgewaehlteDaten_HH_2026-10-15.zip"
+allowed_hosts = ["daten-hamburg.de", "www.daten-hamburg.de"]
+max_bytes = 700_000_000
+format = "zip"
+
+[shares]
+source = "alkis_hamburg"
+
+[load]
+kind = "nas_gml"
+themes = ["land_use"]

@@ -41,11 +41,13 @@ class OgrError(Exception):
 class Theme:
     """One layer of one member of the zip and where its features are stored."""
 
-    member: str
+    member: str | None  # None: the snapshot file itself is the dataset (no zip)
     layer: str
     stored_as: str
     key: str | None = None  # attribute that identifies a feature; None: the row number
     unpack: bool = False  # unpack the member first and read it in batches
+    encoding: str | None = None  # text encoding when the file does not say (a .dbf without .cpg)
+    srid: int | None = None  # EPSG code when the file names none (a WFS answer asked for it)
 
 
 THEMES: dict[str, Theme] = {
@@ -66,8 +68,60 @@ THEMES: dict[str, Theme] = {
     "landscape_area": Theme(
         "Landschaftsschutzgebiete.xml", "Landschaftsschutzgebiete", "landscape_area", key="gml_id"
     ),
+    "nature_park": Theme("Naturparke.xml", "Naturparke", "nature_park", key="gml_id"),
+    "biosphere_zone": Theme(
+        "Biosphaerenreservate_Zonierung.xml",
+        "Biosphaerenreservate_Zonierung",
+        "biosphere_zone",
+        key="gml_id",
+    ),
+    "natural_monument": Theme(
+        "Nationale_Naturmonumente.xml", "Nationale_Naturmonumente", "natural_monument", key="gml_id"
+    ),
+    # Water law, NRW: shapefiles. The flood zones come as four files, one per legal status; they
+    # have no identifier, and their .dbf is UTF-8 without saying so.
+    "water_protection_nrw": Theme(
+        "Wasserschutzgebiete-NRW.shp",
+        "Wasserschutzgebiete-NRW",
+        "water_protection_nrw",
+        key="objekt_nr",
+    ),
+    "flood_designated_nrw": Theme(
+        "festgesetzte_Ueberschwemmungsgebiete.shp",
+        "festgesetzte_Ueberschwemmungsgebiete",
+        "flood_designated_nrw",
+        encoding="UTF-8",
+    ),
+    "flood_provisional_nrw": Theme(
+        "vorlaeufig_gesicherte_Ueberschwemmungsgebiete.shp",
+        "vorlaeufig_gesicherte_Ueberschwemmungsgebiete",
+        "flood_provisional_nrw",
+        encoding="UTF-8",
+    ),
+    "flood_determined_nrw": Theme(
+        "ermittelte_Ueberschwemmungsgebiete.shp",
+        "ermittelte_Ueberschwemmungsgebiete",
+        "flood_determined_nrw",
+        encoding="UTF-8",
+    ),
+    "flood_historical_nrw": Theme(
+        "Ueberschwemmungsgebiete_preussische_Aufnahme.shp",
+        "Ueberschwemmungsgebiete_preussische_Aufnahme",
+        "flood_historical_nrw",
+        encoding="UTF-8",
+    ),
+    # Water law, Hamburg: a WFS answer in GML, asked for in EPSG:25832, which GDAL cannot tell.
+    "water_protection_hh": Theme(
+        None, "wasserschutzgebiete", "water_protection_hh", key="gml_id", srid=25832
+    ),
+    "flood_zone_hh": Theme(
+        None, "ueberschwemmungsgebiete", "flood_zone_hh", key="gml_id", srid=25832
+    ),
     # One GeoPackage per district, named after it, so the member is found by its extension.
     "parcel": Theme("*.gpkg", "Flurstueck", "parcel", key="flstkennz", unpack=True),
+    # The same GeoPackages hold the actual land use and the buildings of the district.
+    "land_use": Theme("*.gpkg", "Nutzung", "land_use", key="oid", unpack=True),
+    "building": Theme("*.gpkg", "GebauedeBauwerk", "building", key="oid", unpack=True),
     # BKG VG250: one GeoPackage with every level in a folder named after the edition. OBJID is the
     # only identifier that is unique (the municipality key repeats for a land and a water part).
     "municipality": Theme("*DE_VG250.gpkg", "vg250_gem", "municipality", key="OBJID", unpack=True),
@@ -99,6 +153,12 @@ def _rows(
     path: str, theme: Theme, skip: int, limit: int | None
 ) -> tuple[int, list[tuple[int, bytes | None, dict[str, str | None]]]]:
     """One batch of (row number, WKB, attributes) and the SRID of the layer."""
+    where = theme.member or Path(path).name
+    options: dict[str, Any] = {}
+    if theme.encoding is not None:
+        options["encoding"] = theme.encoding
+    if path.lower().endswith(".gml"):
+        options["WRITE_GFS"] = "NO"  # GDAL would otherwise leave a schema file in the snapshot
     try:
         meta, fids, geometry, data = pyogrio.raw.read(
             path,
@@ -106,11 +166,13 @@ def _rows(
             skip_features=skip,
             max_features=limit,
             return_fids=True,
+            **options,
         )
     except pyogrio.errors.DataLayerError as exc:
-        msg = f"{theme.member}: no layer {theme.layer}"
+        msg = f"{where}: no layer {theme.layer}"
         raise OgrError(msg) from exc
-    srid = srid_of(meta.get("crs"), theme.member)
+    crs = meta.get("crs")
+    srid = theme.srid if crs is None and theme.srid is not None else srid_of(crs, where)
     names = [str(n) for n in meta["fields"]]
     rows = []
     for i, fid in enumerate(fids):
@@ -128,10 +190,10 @@ def _features(path: str, theme: Theme, *, batched: bool) -> Iterator[Feature]:
         for fid, wkb, attributes in rows:
             key = str(fid) if theme.key is None else attributes.get(theme.key)
             if not key:
-                msg = f"{theme.member}: a feature without {theme.key or 'a row number'}"
+                msg = f"{theme.member or path}: a feature without {theme.key or 'a row number'}"
                 raise OgrError(msg)
             if key in seen:
-                msg = f"{theme.member}: {theme.key or 'row number'} {key} occurs twice"
+                msg = f"{theme.member or path}: {theme.key or 'row number'} {key} occurs twice"
                 raise OgrError(msg)
             seen.add(key)
             yield Feature(theme.stored_as, key, attributes, wkb, srid if wkb else 0)
@@ -141,7 +203,13 @@ def _features(path: str, theme: Theme, *, batched: bool) -> Iterator[Feature]:
 
 
 def features(archive_path: Path, theme: Theme) -> Iterator[Feature]:
-    """The features of one theme of one zip."""
+    """The features of one theme of a zip, or of the file itself when the theme has no member."""
+    if theme.member is None:
+        if zipfile.is_zipfile(archive_path):
+            msg = f"{archive_path} is a zip file; the theme {theme.stored_as} reads a plain file"
+            raise OgrError(msg)
+        yield from _features(str(archive_path), theme, batched=False)
+        return
     try:
         archive = zipfile.ZipFile(archive_path)
     except zipfile.BadZipFile as exc:
@@ -179,7 +247,7 @@ def _check_themes(themes: tuple[str, ...]) -> None:
 
 
 def read_dataset(path: Path, themes: tuple[str, ...]) -> Iterator[Feature]:
-    """All features of the chosen themes from a zip."""
+    """All features of the chosen themes from a zip (or a plain file, for themes without member)."""
     _check_themes(themes)
     for name in themes:
         yield from features(path, THEMES[name])

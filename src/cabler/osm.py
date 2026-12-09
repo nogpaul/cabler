@@ -16,6 +16,17 @@ THEMES: dict[str, str] = {
     "buildings": "building IS NOT NULL",
 }
 
+# Themes read as lines (ways) only: their areas come from the cadastre, and points such as bus
+# stops or crossings are of no use to a cable route. A source whose themes are all of these
+# reads only the lines layer.
+LINE_THEMES = frozenset({"transport", "water"})
+
+
+def layers_for(themes: tuple[str, ...] | list[str]) -> tuple[str, ...]:
+    """The OSM layers a source with these themes reads."""
+    return ("lines",) if themes and set(themes) <= LINE_THEMES else LAYERS
+
+
 # GDAL field name -> column of raw.osm_object (the order is the order of the INSERT).
 # GDAL turns tag names such as "generator:source" into field names such as "generator_source".
 PROMOTED: tuple[tuple[str, str], ...] = (
