@@ -21,7 +21,12 @@ import psycopg
 from cabler import load, terrain
 from cabler.tiles import is_safe_name
 
-TILE_SQL = "SELECT local_path, status FROM meta.tile WHERE source_id = %s AND name = %s"
+# A tile that changed keeps its older rows (superseded, corrupt) beside the one that is fetched:
+# that one is the file, and only when there is none does the newest row say why.
+TILE_SQL = """
+SELECT local_path, status FROM meta.tile WHERE source_id = %s AND name = %s
+ORDER BY status = 'fetched' DESC, remote_timestamp DESC LIMIT 1
+"""
 
 
 class TileError(Exception):

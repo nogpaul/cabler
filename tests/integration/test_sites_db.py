@@ -473,6 +473,37 @@ def test_scratch_folders_left_by_a_killed_run_are_removed(scene: Any) -> None:
     assert fresh.exists()  # a run that may still be busy keeps its folder
 
 
+def test_the_fetched_file_of_a_tile_is_found_beside_its_older_rows(scene: Any) -> None:
+    conn, files, raw = scene
+    for status, age in (("superseded", "2 days"), ("corrupt", "1 day")):
+        conn.execute(
+            "INSERT INTO meta.tile (source_id, name, remote_timestamp, size, sha256, local_path,"
+            " status) VALUES ('itest_dgm', 'itest_0_0.tif', now() - %s::interval, 1,"
+            " repeat('0', 64), 'itest_dgm/old/itest_0_0.tif', %s)",
+            (age, status),
+        )
+    # a re-fetch updates the row, and an updated row is read after the older ones
+    conn.execute(
+        "UPDATE meta.tile SET size = size"
+        " WHERE source_id = 'itest_dgm' AND name = 'itest_0_0.tif' AND status = 'fetched'"
+    )
+    sha = conn.execute(
+        "SELECT file_sha256 FROM staging.terrain_tile_current WHERE name = 'itest_0_0.tif'"
+    ).fetchone()
+    assert sha is not None
+    path = files.path("itest_dgm", "itest_0_0.tif", sha[0])
+    assert path == raw / "itest_dgm" / "tiles" / "itest_0_0.tif"
+    conn.execute(
+        "UPDATE meta.tile SET status = 'removed'"
+        " WHERE source_id = 'itest_dgm' AND name = 'itest_0_0.tif' AND status = 'fetched'"
+    )
+    with (
+        TileFiles(conn, raw, raw.parent / "again", verify=True) as fresh,
+        pytest.raises(TileError, match="the tile is marked removed"),
+    ):
+        fresh.path("itest_dgm", "itest_0_0.tif", sha[0])
+
+
 def test_a_package_needs_an_approved_site(scene: Any) -> None:
     conn, files, raw = scene
     sites.survey(conn, files, RULES)
