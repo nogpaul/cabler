@@ -74,6 +74,62 @@ def test_broken_toml_gives_a_clear_error(tmp_path: Path) -> None:
         sources.load_source(write(tmp_path, "this is = = not toml"))
 
 
+SHARES = '\n[shares]\nsource = "demo"\n'
+LOAD = '\n[load]\nkind = "osm_pbf"\nthemes = ["water"]\n'
+CHILD = VALID.replace('source_id = "demo"', 'source_id = "child"')
+SHARING = CHILD + SHARES + LOAD
+
+
+def test_a_source_can_share_the_files_of_another(tmp_path: Path) -> None:
+    write(tmp_path, VALID)
+    write(tmp_path, SHARING, name="child.toml")
+    specs = sources.load_all(tmp_path)
+    assert specs["child"].shares == "demo"
+    assert specs["demo"].shares is None
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        (CHILD + SHARES.replace('"demo"', '"Demo!"') + LOAD, "must be a source id"),
+        ('shares = "demo"\n' + CHILD + LOAD, "must be a table"),
+        (CHILD + SHARES + "extra = 1\n" + LOAD, "unknown key"),
+        (CHILD + SHARES, r"has a \[load\] section"),
+    ],
+)
+def test_invalid_shares_sections_are_rejected(tmp_path: Path, text: str, message: str) -> None:
+    with pytest.raises(SourceConfigError, match=message):
+        sources.load_source(write(tmp_path, text, name="child.toml"))
+
+
+@pytest.mark.parametrize(
+    ("parent", "reason"),
+    [
+        (None, "missing parent"),
+        (VALID.replace("data.zip", "other.zip"), "another URL"),
+    ],
+)
+def test_the_shared_source_must_exist_and_have_the_same_download(
+    tmp_path: Path, parent: str | None, reason: str
+) -> None:
+    if parent is not None:
+        write(tmp_path, parent)
+    write(tmp_path, SHARING, name="child.toml")
+    with pytest.raises(SourceConfigError, match="must name a source that fetches"):
+        sources.load_all(tmp_path)
+
+
+def test_a_source_cannot_share_one_that_shares_itself(tmp_path: Path) -> None:
+    write(tmp_path, VALID)
+    write(tmp_path, SHARING, name="child.toml")
+    grandchild = SHARING.replace('"child"', '"grand"').replace(
+        'source = "demo"', 'source = "child"'
+    )
+    write(tmp_path, grandchild, name="grand.toml")
+    with pytest.raises(SourceConfigError, match="'child' does not"):
+        sources.load_all(tmp_path)
+
+
 def test_every_repository_source_file_is_valid() -> None:
     specs = sources.load_all()
     assert specs, "no sources found in config/sources"

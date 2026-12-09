@@ -1,0 +1,21 @@
+source_id = "alkis_nrw_buildings"
+title = "ALKIS Nordrhein-Westfalen, Grundrissdaten vereinfacht: buildings and structures, GeoPackage per district"
+publisher = "Land Nordrhein-Westfalen, Bezirksregierung Köln, Geobasis NRW"
+licence_id = "dl-de/zero-2-0"
+licence_url = "https://www.govdata.de/dl-de/zero-2-0"
+attribution = "Geobasis NRW, Land NRW (dl-de/zero-2-0)"
+homepage = "https://www.opengeodata.nrw.de/produkte/geobasis/lk/akt/gru_vereinfacht_gpkg/"
+
+# The files are those of alkis_nrw (fetched there, read here for another theme): same download.
+[download]
+url = "https://www.opengeodata.nrw.de/produkte/geobasis/lk/akt/gru_vereinfacht_gpkg/"
+allowed_hosts = ["www.opengeodata.nrw.de"]
+max_bytes = 400_000_000
+format = "zip"
+
+[shares]
+source = "alkis_nrw"
+
+[load]
+kind = "ogr"
+themes = ["building"]

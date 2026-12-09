@@ -56,7 +56,7 @@ def test_load_prints_the_counts(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     result = load.LoadResult("osm_hamburg", "loaded", 5, {"points": 2, "lines": 1})
-    monkeypatch.setattr(pipeline.load, "load_source", lambda conn, spec, raw: result)
+    monkeypatch.setattr(pipeline.load, "load_source", lambda conn, spec, raw, parent: result)
     code, out, _ = run(["load", "dev", "osm_hamburg"], capsys)
     assert code == 0
     assert "loaded" in out
@@ -67,7 +67,7 @@ def test_a_skipped_load_says_nothing_is_new(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     result = load.LoadResult("osm_hamburg", "skipped", 5, {})
-    monkeypatch.setattr(pipeline.load, "load_source", lambda conn, spec, raw: result)
+    monkeypatch.setattr(pipeline.load, "load_source", lambda conn, spec, raw, parent: result)
     code, out, _ = run(["load", "dev", "osm_hamburg"], capsys)
     assert code == 0
     assert "nothing new" in out

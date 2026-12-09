@@ -66,6 +66,13 @@ def test_lines_follow_the_selected_themes() -> None:
     assert line[COLUMN["circuits"]] == "1"
 
 
+def test_roads_railways_and_waterways_read_only_the_lines_layer() -> None:
+    assert osm.layers_for(("transport", "water")) == ("lines",)
+    assert osm.layers_for(("water",)) == ("lines",)
+    assert osm.layers_for(("power",)) == osm.LAYERS
+    assert osm.layers_for(("power", "transport")) == osm.LAYERS
+
+
 def test_a_closed_substation_outline_becomes_a_polygon() -> None:
     (area,) = rows("multipolygons", "power")
     assert area[1] == "w12"

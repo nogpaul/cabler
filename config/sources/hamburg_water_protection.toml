@@ -1,0 +1,18 @@
+source_id = "hamburg_water_protection"
+title = "Wasserschutzgebiete Hamburg (water protection zones), WFS, GML 3.2"
+publisher = "Freie und Hansestadt Hamburg, Behörde für Umwelt, Klima, Energie und Agrarwirtschaft (BUKEA)"
+licence_id = "dl-de/by-2-0"
+licence_url = "https://www.govdata.de/dl-de/by-2-0"
+attribution = "Freie und Hansestadt Hamburg, Behörde für Umwelt und Energie, dl-de/by-2-0"
+homepage = "https://suche.transparenz.hamburg.de/dataset?q=Wasserschutzgebiete%20Hamburg"
+
+[download]
+url = "https://geodienste.hamburg.de/HH_WFS_Wasserschutzgebiete?SERVICE=WFS&VERSION=2.0.0&REQUEST=GetFeature&TYPENAMES=app:wasserschutzgebiete&SRSNAME=urn:ogc:def:crs:EPSG::25832&OUTPUTFORMAT=application%2Fgml%2Bxml%3B%20version%3D3.2"
+allowed_hosts = ["geodienste.hamburg.de"]
+max_bytes = 100_000_000
+format = "gml"
+probe = "none"
+
+[load]
+kind = "ogr"
+themes = ["water_protection_hh"]

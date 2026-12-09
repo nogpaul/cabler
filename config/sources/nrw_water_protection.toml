@@ -1,0 +1,17 @@
+source_id = "nrw_water_protection"
+title = "Trinkwasser- und Heilquellenschutzgebiete NRW (drinking-water and spa-water protection zones), Shape"
+publisher = "Land Nordrhein-Westfalen, Landesamt für Natur, Umwelt und Klima (LANUK)"
+licence_id = "dl-de/zero-2-0"
+licence_url = "https://www.govdata.de/dl-de/zero-2-0"
+attribution = "Land NRW (dl-de/zero-2-0)"
+homepage = "https://www.opengeodata.nrw.de/produkte/umwelt_klima/wasser/trinkwasser/wasserschutzgebiete/"
+
+[download]
+url = "https://www.opengeodata.nrw.de/produkte/umwelt_klima/wasser/trinkwasser/wasserschutzgebiete/Wasserschutzgebiete-NRW_EPSG25832_Shape.zip"
+allowed_hosts = ["www.opengeodata.nrw.de"]
+max_bytes = 100_000_000
+format = "zip"
+
+[load]
+kind = "ogr"
+themes = ["water_protection_nrw"]

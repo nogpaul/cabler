@@ -17,7 +17,7 @@ format = "zip"
 [tiles]
 kind = "opengeodata_index"
 
-# Only the parcels are read for now; the zips also hold buildings, land use and boundaries.
+# Only the parcels are read here; alkis_nrw_land_use and alkis_nrw_buildings read the same files.
 [load]
 kind = "ogr"
 themes = ["parcel"]

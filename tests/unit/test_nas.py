@@ -250,3 +250,119 @@ def test_a_damaged_part_is_a_nas_error_not_a_zip_error(tmp_path: Path) -> None:
     path.write_bytes(raw.replace(part, part.replace(b"100", b"101", 1)))
     with pytest.raises(NasError, match=r"p\.xml: the part is damaged"):
         list(nas.read_export(path, ("parcel",)))
+
+
+def circle(a: tuple[float, float], b: tuple[float, float], c: tuple[float, float]) -> str:
+    coords = f"{a[0]} {a[1]} {b[0]} {b[1]} {c[0]} {c[1]}"
+    return (
+        "<gml:curveMember><gml:Curve><gml:segments>"
+        f"<gml:Circle><gml:posList>{coords}</gml:posList></gml:Circle>"
+        "</gml:segments></gml:Curve></gml:curveMember>"
+    )
+
+
+def multi_surface(*rings: str) -> str:
+    members = "".join(
+        "<gml:surfaceMember><gml:Surface><gml:patches><gml:PolygonPatch>"
+        f"<gml:exterior><gml:Ring>{r}</gml:Ring></gml:exterior>"
+        "</gml:PolygonPatch></gml:patches></gml:Surface></gml:surfaceMember>"
+        for r in rings
+    )
+    return (
+        '<position><gml:MultiSurface srsName="urn:adv:crs:ETRS89_UTM32">'
+        f"{members}</gml:MultiSurface></position>"
+    )
+
+
+def object_xml(kind: str, gml_id: str, geometry: str, values: str = "") -> str:
+    return (
+        f'<member><{kind} gml:id="{gml_id}">'
+        "<lebenszeitintervall><AA_Lebenszeitintervall><beginnt>2024-01-02T03:04:05Z</beginnt>"
+        f"</AA_Lebenszeitintervall></lebenszeitintervall>{geometry}{values}</{kind}></member>"
+    )
+
+
+def polygon_count(wkb: bytes) -> int:
+    assert struct.unpack("<BI", wkb[:5]) == (1, 6)
+    return int(struct.unpack("<I", wkb[5:9])[0])
+
+
+def ring_area(points: list[tuple[float, float]]) -> float:
+    return abs(sum(x1 * y2 - x2 * y1 for (x1, y1), (x2, y2) in itertools.pairwise(points))) / 2
+
+
+def test_a_circle_becomes_a_closed_ring_within_five_millimetres_of_it() -> None:
+    xml = object_xml("AX_Gebaeude", "B1", surface(circle((0, 0), (1, 0), (2, 0))))
+    with pytest.raises(NasError):  # three points of a circle may not lie on one line
+        list(nas.objects(document(xml), frozenset({"building"})))
+    xml = object_xml("AX_Gebaeude", "B1", surface(circle((5, 0), (0, 5), (-5, 0))))
+    (feature,) = nas.objects(document(xml), frozenset({"building"}))
+    assert feature.wkb is not None
+    (outer,) = decode(feature.wkb)
+    assert outer[0] == outer[-1] == (5, 0)
+    assert all(abs(math.hypot(x, y) - 5) < 1e-9 for x, y in outer)
+    assert abs(ring_area(outer) - math.pi * 25) < 0.5
+
+
+def test_a_multi_surface_keeps_every_surface_as_its_own_polygon() -> None:
+    xml = object_xml(
+        "AX_Gebaeude",
+        "B2",
+        multi_surface(square_ring(0, 0), square_ring(20, 0), square_ring(40, 0)),
+    )
+    (feature,) = nas.objects(document(xml), frozenset({"building"}))
+    assert feature.wkb is not None
+    assert polygon_count(feature.wkb) == 3
+
+
+def test_a_sliver_of_a_flat_arc_and_a_line_keeps_the_middle_point_of_the_arc() -> None:
+    # taken from a real building edge: the arc is so flat that it becomes one straight segment
+    a, b, c = (564298.740, 5935458.359), (564298.543, 5935458.347), (564298.338, 5935458.329)
+    xml = object_xml("AX_Gebaeude", "B3", surface(arc(a, b, c) + line(c, a)))
+    (feature,) = nas.objects(document(xml), frozenset({"building"}))
+    assert feature.wkb is not None
+    (outer,) = decode(feature.wkb)
+    assert outer == [a, b, c, a]
+
+
+def test_land_use_objects_are_read_by_their_type_and_buildings_only_when_asked_for() -> None:
+    part = document(
+        object_xml(
+            "AX_Wohnbauflaeche",
+            "L1",
+            surface(square_ring(0, 0)),
+            "<artDerBebauung>1000</artDerBebauung><name>Am Hang</name>",
+        ),
+        object_xml(
+            "AX_Wald",
+            "L2",
+            surface(square_ring(20, 0)),
+            "<vegetationsmerkmal>1100</vegetationsmerkmal>",
+        ),
+        object_xml(
+            "AX_Gebaeude",
+            "B4",
+            surface(square_ring(40, 0)),
+            "<gebaeudefunktion>2000</gebaeudefunktion>",
+        ),
+        parcel_xml("P", surface(square_ring(60, 0))),
+    )
+    land = list(nas.objects(part, frozenset({"land_use"})))
+    assert [(f.layer, f.key) for f in land] == [("land_use_nas", "L1"), ("land_use_nas", "L2")]
+    assert land[0].attributes["objektart"] == "AX_Wohnbauflaeche"
+    assert land[0].attributes["name"] == "Am Hang"
+    assert land[0].attributes["beginnt"] == "2024-01-02T03:04:05Z"
+    assert land[1].attributes["vegetationsmerkmal"] == "1100"
+    (house,) = nas.objects(part, frozenset({"building"}))
+    assert (house.layer, house.key, house.attributes["gebaeudefunktion"]) == (
+        "building_nas",
+        "B4",
+        "2000",
+    )
+    assert len(nas.LAND_USE_TYPES) == 26
+
+
+def test_an_object_without_a_gml_id_is_refused() -> None:
+    xml = "<member><AX_Gebaeude>" + surface(square_ring(0, 0)) + "</AX_Gebaeude></member>"
+    with pytest.raises(NasError, match="without a GML id"):
+        list(nas.objects(document(xml), frozenset({"building"})))

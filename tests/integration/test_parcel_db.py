@@ -20,7 +20,7 @@ import numpy as np
 import pyogrio.raw
 import pytest
 
-from cabler import apply, db, diff, load, ogr, remote, sources, tiles, tileset
+from cabler import apply, db, diff, load, remote, sources, tiles, tileset
 
 pytestmark = pytest.mark.integration
 
@@ -222,7 +222,7 @@ def test_a_tile_that_changed_after_it_was_fetched_is_not_loaded(tmp_path: Path) 
         damaged = tmp_path / "itest_alkis" / "tiles" / "beta.zip"
         damaged.chmod(0o644)
         damaged.write_bytes(damaged.read_bytes() + b"x")
-        with pytest.raises(ogr.OgrError, match="no longer matches"):
+        with pytest.raises(load.LoadError, match="no longer matches"):
             load.load_source(conn, spec, tmp_path)
 
 

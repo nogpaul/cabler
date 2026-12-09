@@ -15,7 +15,7 @@ allowed_hosts = ["daten-hamburg.de", "www.daten-hamburg.de"]
 max_bytes = 700_000_000
 format = "zip"
 
-# Only the parcels are read for now; the export also holds buildings, land use and much more.
+# Only the parcels are read here; alkis_hamburg_land_use and alkis_hamburg_buildings read the same file.
 [load]
 kind = "nas_gml"
 themes = ["parcel"]
