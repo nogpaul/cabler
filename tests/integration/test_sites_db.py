@@ -7,10 +7,13 @@ Run with:  CABLER_ENV=dev pytest -m integration   (after `python -m cabler.migra
 """
 
 import dataclasses
+import errno
 import hashlib
 import json
 import os
+import shutil
 import stat
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -52,6 +55,12 @@ RULES = SiteRules(
     power_sources=("itest_osm",),
 )
 TABLES = ("site_rule_set", "site_run", "site_candidate", "site_decision", "site_package")
+# the same world, but forest with a relief of at most 150 m: the eastern squares drop out
+LATER = dataclasses.replace(
+    RULES,
+    version="901.0.1",
+    profiles=(RULES.profiles[0], Profile("itest_forest", "99", "forest", {}, {"relief_m": 150})),
+)
 
 
 def register(conn: psycopg.Connection[Any], source_id: str) -> int:
@@ -259,6 +268,30 @@ def test_a_veto_moves_the_proposal_and_a_profile_has_one_approved_site(scene: An
         )
 
 
+def test_an_approved_site_that_drops_out_still_blocks_others_and_can_be_vetoed(
+    scene: Any,
+) -> None:
+    conn, files, _ = scene
+    sites.survey(conn, files, RULES)
+    approved_key = "E0102N5000_2k"
+    sites.record_decision(conn, "itest_forest", approved_key, "approved", reason="r", reviewer="r")
+    sites.survey(conn, files, LATER)  # the approved square is now rejected (relief 200 m)
+    # the approval of the earlier survey still counts: nothing else is proposed
+    assert status(conn, "itest_forest") == [
+        ("E0100N5000_2k", "waiting"),
+        ("E0100N5002_2k", "waiting"),
+    ]
+    with pytest.raises(CoreError, match="already has an approved site"):
+        sites.record_decision(
+            conn, "itest_forest", "E0100N5000_2k", "approved", reason="r", reviewer="r"
+        )
+    sites.record_decision(conn, "itest_forest", approved_key, "vetoed", reason="r", reviewer="r")
+    assert status(conn, "itest_forest")[0] == ("E0100N5000_2k", "proposed")
+    sites.record_decision(
+        conn, "itest_forest", "E0100N5000_2k", "approved", reason="r", reviewer="r"
+    )
+
+
 def test_a_decision_that_does_not_replace_the_newest_one_is_refused(scene: Any) -> None:
     conn, files, _ = scene
     result = sites.survey(conn, files, RULES)
@@ -385,6 +418,59 @@ def test_a_package_holds_the_layers_the_terrain_and_a_manifest_that_checks_out(
 
     again = sitepack.write_package(conn, "itest_forest", raw.parent, files)
     assert (again.reused, again.package_id, again.folder) == (True, result.package_id, folder)
+
+
+def package_rows(conn: psycopg.Connection[Any]) -> int:
+    row = conn.execute(
+        "SELECT count(*) FROM core.site_package WHERE profile = 'itest_forest'"
+    ).fetchone()
+    return int(row[0]) if row else 0
+
+
+def test_a_package_that_cannot_be_moved_into_place_is_not_recorded(
+    scene: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    conn, files, raw = scene
+    approved(conn, files)
+
+    def refuse(source: Path, target: Path) -> None:
+        raise OSError(errno.EACCES, "Permission denied")
+
+    monkeypatch.setattr(sitepack.os, "rename", refuse)
+    with pytest.raises(CoreError, match="could not be moved into place"):
+        sitepack.write_package(conn, "itest_forest", raw.parent, files)
+    assert package_rows(conn) == 0  # the row went back with the transaction
+    assert not list((raw.parent / "sites" / "itest_forest").iterdir())
+
+
+def test_a_package_written_at_the_same_time_by_another_run_ends_with_a_message(
+    scene: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    conn, files, raw = scene
+    approved(conn, files)
+
+    def other_run_first(source: Path, target: Path) -> None:
+        shutil.copytree(source, target)  # the other run moved the same package in just before
+        raise OSError(errno.ENOTEMPTY, "Directory not empty")
+
+    monkeypatch.setattr(sitepack.os, "rename", other_run_first)
+    with pytest.raises(CoreError, match=r"another run wrote .* at the same time"):
+        sitepack.write_package(conn, "itest_forest", raw.parent, files)
+    assert package_rows(conn) == 0  # recorded by the other run, not twice
+
+
+def test_scratch_folders_left_by_a_killed_run_are_removed(scene: Any) -> None:
+    conn, files, raw = scene
+    approved(conn, files)
+    root = raw.parent / "sites" / "itest_forest"
+    old, fresh = root / ".partial-old", root / ".partial-fresh"
+    old.mkdir(parents=True)
+    fresh.mkdir()
+    an_hour_and_more = time.time() - sitepack.STALE_S - 60
+    os.utime(old, (an_hour_and_more, an_hour_and_more))
+    sitepack.write_package(conn, "itest_forest", raw.parent, files)
+    assert not old.exists()
+    assert fresh.exists()  # a run that may still be busy keeps its folder
 
 
 def test_a_package_needs_an_approved_site(scene: Any) -> None:
