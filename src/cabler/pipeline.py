@@ -390,6 +390,11 @@ def _run_windcore(env: str) -> int:
         except CoreError as exc:
             print(f"ERROR windcore: {exc}", file=sys.stderr)
             return 1
+        except psycopg.errors.SerializationFailure:
+            # a build that stored a new rules version first: nothing of this one was kept
+            msg = "another build ran at the same time; run windcore again"
+            print(f"ERROR windcore: {msg}", file=sys.stderr)
+            return 1
     for line in windcore.format_report(result):
         print(line)
     return 0

@@ -262,6 +262,18 @@ def test_a_refused_windcore_build_exits_with_one(
     assert "ERROR windcore: osm_nrw: no validated snapshot" in err
 
 
+def test_two_windcore_builds_at_the_same_time_end_with_a_message_not_a_traceback(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def collide(conn: Any, **kwargs: Any) -> Any:
+        raise psycopg.errors.SerializationFailure("could not serialize access")
+
+    monkeypatch.setattr(pipeline.windcore, "build_wind_units", collide)
+    code, _, err = run(["windcore", "dev"], capsys)
+    assert code == 1
+    assert "ERROR windcore: another build ran at the same time; run windcore again" in err
+
+
 def test_exitcheck_prints_the_report_stores_it_and_exits_with_the_verdict(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

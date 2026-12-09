@@ -29,8 +29,11 @@ def test_the_written_document_is_the_one_the_database_gives() -> None:
     assert written == text, "docs/data-dictionary.md is out of date: run make dictionary"
 
 
-def test_a_new_column_without_a_description_is_found() -> None:
+def test_a_new_table_without_descriptions_is_found() -> None:
+    # A throwaway table that is never committed: no existing table is altered or locked, so the
+    # test is safe in the gate of a database that is in use.
     with db.connect("owner") as conn, conn.transaction(force_rollback=True):
-        conn.execute("ALTER TABLE meta.source ADD COLUMN itest_undocumented text")
+        conn.execute("CREATE TABLE meta.itest_undocumented (label text)")
+        conn.execute("COMMENT ON TABLE meta.itest_undocumented IS 'Only the table is described.'")
         found = dictionary.read(conn)
-    assert dictionary.missing(found) == ["column meta.source.itest_undocumented"]
+    assert dictionary.missing(found) == ["column meta.itest_undocumented.label"]
