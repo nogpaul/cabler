@@ -26,6 +26,8 @@ Usage: python -m cabler.pipeline list
        python -m cabler.pipeline site-decide {dev,staging,production} PROFILE KEY DECISION
            --reason TEXT --reviewer NAME
        python -m cabler.pipeline site-package {dev,staging,production} PROFILE
+       python -m cabler.pipeline cost {dev,staging,production} AREA [--workers N]
+       python -m cabler.pipeline cost-report {dev,staging,production} [--limit N]
 """
 
 from __future__ import annotations
@@ -44,6 +46,7 @@ from cabler import (
     apply,
     checks,
     core,
+    costsurface,
     db,
     dictionary,
     diff,
@@ -542,6 +545,33 @@ def _run_site_package(env: str, profile: str) -> int:
     return 0
 
 
+def _run_cost(env: str, request: str, workers: int) -> int:
+    with db.connect("app", environ={"CABLER_ENV": env}) as conn:
+        try:
+            with (
+                tempfile.TemporaryDirectory(prefix="cabler-cost-") as scratch,
+                TileFiles(conn, fetch.raw_dir(env), Path(scratch), verify=False) as files,
+            ):
+                result = costsurface.build_area(
+                    conn, fetch.raw_dir(env).parent, request, files,
+                    workers=workers, env=env, raw=fetch.raw_dir(env),
+                )  # fmt: skip
+        except (CoreError, TileError, rasterio.errors.RasterioError, OSError) as exc:
+            print(f"ERROR cost: {exc}", file=sys.stderr)
+            return 1
+    for line in costsurface.format_report(result):
+        print(line)
+    return 0
+
+
+def _run_cost_report(env: str, limit: int) -> int:
+    with db.connect("ro", environ={"CABLER_ENV": env}) as conn:
+        rows = costsurface.report_rows(conn, limit)
+    for line in costsurface.format_rows(rows):
+        print(line)
+    return 0
+
+
 def _run_decide(env: str, args: argparse.Namespace) -> int:
     with db.connect("app", environ={"CABLER_ENV": env}) as conn:
         try:
@@ -709,6 +739,15 @@ def main(argv: list[str] | None = None) -> int:
     package_cmd = commands.add_parser("site-package", help="write the package of an approved site")
     package_cmd.add_argument("name", choices=NAMES)
     package_cmd.add_argument("profile", help="profile, for example nrw_farmland")
+    cost_cmd = commands.add_parser("cost", help="make the cost surface of an area")
+    cost_cmd.add_argument("name", choices=NAMES)
+    cost_cmd.add_argument(
+        "area", help="site:nrw_farmland, pair:<wind unit key> or box:x_min,y_min,x_max,y_max"
+    )
+    cost_cmd.add_argument("--workers", type=int, default=8, help="processes that build tiles")
+    cost_report_cmd = commands.add_parser("cost-report", help="the newest cost areas")
+    cost_report_cmd.add_argument("name", choices=NAMES)
+    cost_report_cmd.add_argument("--limit", type=int, default=20, help="how many areas")
     decide_cmd = commands.add_parser("decide", help="record a decision about one substation")
     decide_cmd.add_argument("name", choices=NAMES)
     decide_cmd.add_argument("source", help="source id, for example osm_nrw")
@@ -796,6 +835,14 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.action == "decide":
         return _run_decide(args.name, args)
+
+    if args.action == "cost":
+        if args.workers < 1:
+            raise SystemExit("--workers must be at least 1")
+        return _run_cost(args.name, args.area, args.workers)
+
+    if args.action == "cost-report":
+        return _run_cost_report(args.name, args.limit)
 
     with db.connect("app", environ={"CABLER_ENV": args.name}) as conn:
         for spec in specs.values():

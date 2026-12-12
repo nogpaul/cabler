@@ -95,7 +95,7 @@ def test_a_constraint_is_never_changed_or_deleted_only_retired() -> None:
         no_reason = (
             "UPDATE core.user_constraint SET retired_by = 'planner' WHERE constraint_id = %s"
         )
-        assert "check constraint" in (attempt(conn, no_reason, key) or "")
+        assert '"retire_complete"' in (attempt(conn, no_reason, key) or "")
         retire = (
             "UPDATE core.user_constraint SET retired_by = 'planner', retire_reason = 'moved'"
             " WHERE constraint_id = %s"
@@ -128,4 +128,5 @@ def test_the_owner_cannot_change_a_constraint_either() -> None:
 def test_the_factor_must_fit_the_effect(effect: str, factor: float | None) -> None:
     with db.connect("app") as conn, conn.transaction(force_rollback=True):
         message = attempt(conn, INSERT, (effect, factor, "x"))
-    assert "check constraint" in (message or "")
+    # the check has a name that says what it checks (migration 0030)
+    assert 'violates check constraint "factor_fits_effect"' in (message or "")

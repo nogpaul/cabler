@@ -6,7 +6,7 @@ PY := .venv/bin/python
 ENV ?= dev
 
 .DEFAULT_GOAL := help
-.PHONY: help setup env db-up db-down db-psql db-reset migrate migrate-status sources register updates fetch load diff apply tiles catalogue validate review core windcore exit-check dictionary sites site-package queue evaluate places check test-int lock
+.PHONY: help setup env db-up db-down db-psql db-reset migrate migrate-status sources register updates fetch load diff apply tiles catalogue validate review core windcore exit-check dictionary sites site-package cost cost-report queue evaluate places check test-int lock
 
 help: ## show this help
 > @grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-10s %s\n", $$1, $$2}'
@@ -94,6 +94,12 @@ sites: ## survey the benchmark sites and show the proposals: make sites [LIST=1]
 
 site-package: ## write the package of the approved site: make site-package PROFILE=nrw_farmland ($(ENV))
 > $(PY) -m cabler.pipeline site-package $(ENV) $(PROFILE)
+
+cost: ## make the cost surface of an area: make cost AREA=site:nrw_farmland [WORKERS=8] ($(ENV))
+> $(PY) -m cabler.pipeline cost $(ENV) $(AREA) $(if $(WORKERS),--workers $(WORKERS),)
+
+cost-report: ## the newest cost areas with their figures and times ($(ENV))
+> $(PY) -m cabler.pipeline cost-report $(ENV)
 
 queue: ## substations a person should look at: make queue [TIER=A] [LIMIT=20] ($(ENV))
 > $(PY) -m cabler.pipeline queue $(ENV) $(if $(TIER),--tier $(TIER),) $(if $(LIMIT),--limit $(LIMIT),)
