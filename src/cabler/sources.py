@@ -52,8 +52,8 @@ LOAD_KINDS = set(LOAD_THEMES)
 TILES_KEYS = {"kind"}
 TILES_KINDS = {"opengeodata_index"}
 CATALOGUE_KEYS = {"kind"}
-SHARES_KEYS = {"source"}
 CATALOGUE_KINDS = {"geotiff"}
+SHARES_KEYS = {"source"}
 
 
 class SourceConfigError(Exception):
