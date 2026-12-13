@@ -109,6 +109,30 @@ def test_a_tile_in_a_zip_is_unpacked_and_checked(tmp_path: Path, inner: bool) ->
             found.path("hh", "c.tif", SHA)
 
 
+def test_a_kept_scratch_folder_is_reused_and_a_damaged_tile_written_again(
+    tmp_path: Path,
+) -> None:
+    local = snapshot(tmp_path, {"dgm1_hh/a.tif": TILE}, inner=True)
+    with files(tmp_path, Catalogue(snapshot=local)) as found:
+        path = found.path("hh", "a.tif", SHA)
+    inner = tmp_path / "scratch" / "hh" / "inner.zip"
+    first = (inner.stat().st_mtime_ns, path.stat().st_mtime_ns)
+    with files(tmp_path, Catalogue(snapshot=local)) as found:
+        assert found.path("hh", "a.tif", SHA) == path
+    assert (inner.stat().st_mtime_ns, path.stat().st_mtime_ns) == first  # nothing written
+    path.write_bytes(b"damaged")
+    with files(tmp_path, Catalogue(snapshot=local)) as found:
+        assert found.path("hh", "a.tif", SHA).read_bytes() == TILE
+    assert sorted(p.name for p in path.parent.iterdir()) == ["a.tif"]  # no temporary file left
+
+
+def test_a_tile_that_differs_leaves_no_file_behind(tmp_path: Path) -> None:
+    local = snapshot(tmp_path, {"dgm1_hh/b.tif": b"other"}, inner=False)
+    with files(tmp_path, Catalogue(snapshot=local)) as found, pytest.raises(TileError):
+        found.path("hh", "b.tif", SHA)
+    assert list((tmp_path / "scratch" / "hh" / "tiles").iterdir()) == []
+
+
 def test_a_source_without_a_snapshot_or_with_an_unsafe_name_is_refused(tmp_path: Path) -> None:
     with files(tmp_path, Catalogue()) as found:
         with pytest.raises(TileError, match="nothing was fetched"):

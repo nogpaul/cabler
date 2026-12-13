@@ -29,6 +29,10 @@ Under `data/<env>/cost/<model version>_<inputs hash 12>/`:
 | `<tile>/complexity_100m.tif` | 100 m | 4 | score, cost spread, barrier mix, crossings (0 to 1) |
 | `areas/<kind>_<ref>/*.vrt` | | | the tiles of one request as one image each (open in QGIS) |
 
+Terrain tiles that sit inside a zip (Hamburg delivers its 1.5 GB of tiles as a zip inside the
+download) are unpacked once into `data/<env>/scratch/tiles` and reused by later builds and routes
+while they still match the catalogue.
+
 The database keeps the model (`core.cost_model`), the build and its inputs (`core.cost_build`),
 every tile with the checksums of its files and its figures (`core.cost_tile`) and every request
 (`core.cost_area`). A tile is built once per build and reused by every later request.

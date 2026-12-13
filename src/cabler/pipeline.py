@@ -28,6 +28,12 @@ Usage: python -m cabler.pipeline list
        python -m cabler.pipeline site-package {dev,staging,production} PROFILE
        python -m cabler.pipeline cost {dev,staging,production} AREA [--workers N]
        python -m cabler.pipeline cost-report {dev,staging,production} [--limit N]
+       python -m cabler.pipeline route {dev,staging,production} UNIT_KEY
+           [--res 25,10,2,hybrid] [--workers N]
+       python -m cabler.pipeline route-study {dev,staging,production} PROFILE [--workers N]
+           [--sensitivity | --fine]
+       python -m cabler.pipeline benchmark-export {dev,staging,production} PROFILE
+       python -m cabler.pipeline benchmark-import {dev,staging,production} PROFILE
 """
 
 from __future__ import annotations
@@ -44,6 +50,7 @@ import rasterio.errors
 
 from cabler import (
     apply,
+    benchmark,
     checks,
     core,
     costsurface,
@@ -56,6 +63,7 @@ from cabler import (
     load,
     places,
     remote,
+    routes,
     sitepack,
     sites,
     sources,
@@ -549,8 +557,7 @@ def _run_cost(env: str, request: str, workers: int) -> int:
     with db.connect("app", environ={"CABLER_ENV": env}) as conn:
         try:
             with (
-                tempfile.TemporaryDirectory(prefix="cabler-cost-") as scratch,
-                TileFiles(conn, fetch.raw_dir(env), Path(scratch), verify=False) as files,
+                TileFiles(conn, fetch.raw_dir(env), kept_scratch(env), verify=False) as files,
             ):
                 result = costsurface.build_area(
                     conn, fetch.raw_dir(env).parent, request, files,
@@ -562,6 +569,99 @@ def _run_cost(env: str, request: str, workers: int) -> int:
     for line in costsurface.format_report(result):
         print(line)
     return 0
+
+
+def kept_scratch(env: str) -> Path:
+    """The scratch folder kept between route runs: unpacked terrain is reused, not rewritten."""
+    return costsurface.worker_scratch(fetch.raw_dir(env))
+
+
+ROUTE_ERRORS = (CoreError, TileError, rasterio.errors.RasterioError, OSError, ValueError)
+
+
+def _run_route(env: str, unit_key: str, resolutions: tuple[str, ...], workers: int) -> int:
+    with db.connect("app", environ={"CABLER_ENV": env}) as conn:
+        try:
+            with (
+                TileFiles(conn, fetch.raw_dir(env), kept_scratch(env), verify=False) as files,
+            ):
+                result = routes.route_unit(
+                    conn, fetch.raw_dir(env).parent, unit_key, files, resolutions=resolutions,
+                    workers=workers, env=env, raw=fetch.raw_dir(env),
+                )  # fmt: skip
+        except ROUTE_ERRORS as exc:
+            print(f"ERROR route: {exc}", file=sys.stderr)
+            return 1
+    for line in routes.format_route(result):
+        print(line)
+    return 0
+
+
+def _run_route_study(env: str, profile: str, workers: int, *, sensitivity: bool,
+                     fine: bool) -> int:  # fmt: skip
+    with db.connect("app", environ={"CABLER_ENV": env}) as conn:
+        try:
+            with (
+                TileFiles(conn, fetch.raw_dir(env), kept_scratch(env), verify=False) as files,
+            ):
+                build: dict[str, Any] = {"workers": workers, "env": env, "raw": fetch.raw_dir(env)}
+                data = fetch.raw_dir(env).parent
+                if fine:
+                    lines = routes.format_reference_1m(
+                        routes.run_reference_1m(conn, data, profile, files, **build)
+                    )
+                elif sensitivity:
+                    lines = routes.format_sensitivity(
+                        routes.run_sensitivity(conn, data, profile, files, **build)
+                    )
+                else:
+                    lines = routes.format_study(
+                        routes.run_study(conn, data, profile, files, **build)
+                    )
+        except ROUTE_ERRORS as exc:
+            print(f"ERROR route-study: {exc}", file=sys.stderr)
+            return 1
+    for line in lines:
+        print(line)
+    return 0
+
+
+PROPY = r'"C:\Program Files\ArcGIS\Pro\bin\Python\scripts\propy.bat"'
+
+
+def _run_benchmark(env: str, action: str, profile: str) -> int:
+    with db.connect("app", environ={"CABLER_ENV": env}) as conn:
+        try:
+            with (
+                TileFiles(conn, fetch.raw_dir(env), kept_scratch(env), verify=False) as files,
+            ):
+                data = fetch.raw_dir(env).parent
+                if action == "benchmark-export":
+                    done = benchmark.export(conn, data, profile, files)
+                    adapter = benchmark.windows_path(
+                        Path(__file__).resolve().parents[2] / "adapters/arcgis/sa_benchmark.py"
+                    )
+                    print(f"exported {done.pairs} pairs to {done.folder}")
+                    print("run on Windows (ArcGIS Pro, Spatial Analyst):")
+                    print(f'  & {PROPY} -s "{adapter}" "{done.windows_folder}"')
+                    print(f"then: make benchmark-import ENV={env} SITE={profile}")
+                    return 0
+                imported = benchmark.import_results(conn, data, profile, files)
+        except ROUTE_ERRORS as exc:
+            print(f"ERROR {action}: {exc}", file=sys.stderr)
+            return 1
+    for line in benchmark.format_import(imported):
+        print(line)
+    return 0
+
+
+def _resolutions(text: str) -> tuple[str, ...]:
+    chosen = tuple(part.strip() for part in text.split(",") if part.strip())
+    wrong = [r for r in chosen if r not in routes.RESOLUTIONS]
+    if not chosen or wrong:
+        msg = f"--res {text}: give one or more of {','.join(routes.RESOLUTIONS)}"
+        raise argparse.ArgumentTypeError(msg)
+    return chosen
 
 
 def _run_cost_report(env: str, limit: int) -> int:
@@ -748,6 +848,29 @@ def main(argv: list[str] | None = None) -> int:
     cost_report_cmd = commands.add_parser("cost-report", help="the newest cost areas")
     cost_report_cmd.add_argument("name", choices=NAMES)
     cost_report_cmd.add_argument("--limit", type=int, default=20, help="how many areas")
+    route_cmd = commands.add_parser("route", help="route a wind unit to its nearest substation")
+    route_cmd.add_argument("name", choices=NAMES)
+    route_cmd.add_argument("unit_key", help="wind unit key (MaStR), for example SEE900860141953")
+    route_cmd.add_argument(
+        "--res", type=_resolutions, default=("hybrid",), help="25, 10, 2 or hybrid, comma separated"
+    )
+    route_cmd.add_argument("--workers", type=int, default=8, help="processes that build tiles")
+    study_cmd = commands.add_parser("route-study", help="the resolution study of a benchmark site")
+    study_cmd.add_argument("name", choices=NAMES)
+    study_cmd.add_argument("profile", help="benchmark site profile, for example nrw_farmland")
+    study_cmd.add_argument("--workers", type=int, default=8, help="processes that build tiles")
+    study_kind = study_cmd.add_mutually_exclusive_group()
+    study_kind.add_argument(
+        "--sensitivity", action="store_true", help="forest, residential, motorway x0.5 and x2"
+    )
+    study_kind.add_argument("--fine", action="store_true", help="the hybrid on 1 m cells")
+    for action, text in (
+        ("benchmark-export", "write the Spatial Analyst folder of a benchmark site"),
+        ("benchmark-import", "read the Spatial Analyst routes back and compare them"),
+    ):
+        bench_cmd = commands.add_parser(action, help=text)
+        bench_cmd.add_argument("name", choices=NAMES)
+        bench_cmd.add_argument("profile", help="benchmark site profile, for example nrw_farmland")
     decide_cmd = commands.add_parser("decide", help="record a decision about one substation")
     decide_cmd.add_argument("name", choices=NAMES)
     decide_cmd.add_argument("source", help="source id, for example osm_nrw")
@@ -843,6 +966,17 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.action == "cost-report":
         return _run_cost_report(args.name, args.limit)
+
+    if args.action in ("benchmark-export", "benchmark-import"):
+        return _run_benchmark(args.name, args.action, args.profile)
+
+    if args.action in ("route", "route-study"):
+        if args.workers < 1:
+            raise SystemExit("--workers must be at least 1")
+        if args.action == "route":
+            return _run_route(args.name, args.unit_key, args.res, args.workers)
+        return _run_route_study(args.name, args.profile, args.workers,
+                                sensitivity=args.sensitivity, fine=args.fine)  # fmt: skip
 
     with db.connect("app", environ={"CABLER_ENV": args.name}) as conn:
         for spec in specs.values():
