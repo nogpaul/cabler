@@ -6,7 +6,7 @@ PY := .venv/bin/python
 ENV ?= dev
 
 .DEFAULT_GOAL := help
-.PHONY: help setup env db-up db-down db-psql db-reset migrate migrate-status sources register updates fetch load diff apply tiles catalogue validate review core windcore exit-check dictionary sites site-package cost cost-report queue evaluate places check test-int lock
+.PHONY: help setup env db-up db-down db-psql db-reset migrate migrate-status sources register updates fetch load diff apply tiles catalogue validate review core windcore exit-check dictionary sites site-package cost cost-report route route-study benchmark-export benchmark-import queue evaluate places check test-int lock
 
 help: ## show this help
 > @grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-10s %s\n", $$1, $$2}'
@@ -100,6 +100,18 @@ cost: ## make the cost surface of an area: make cost AREA=site:nrw_farmland [WOR
 
 cost-report: ## the newest cost areas with their figures and times ($(ENV))
 > $(PY) -m cabler.pipeline cost-report $(ENV)
+
+route: ## route a wind unit to its nearest substation: make route UNIT=SEE900860141953 [RES=hybrid] ($(ENV))
+> $(PY) -m cabler.pipeline route $(ENV) $(UNIT) $(if $(RES),--res $(RES),) $(if $(WORKERS),--workers $(WORKERS),)
+
+route-study: ## the resolution study of a site: make route-study SITE=nrw_farmland [SENSITIVITY=1|FINE=1] ($(ENV))
+> $(PY) -m cabler.pipeline route-study $(ENV) $(SITE) $(if $(WORKERS),--workers $(WORKERS),) $(if $(SENSITIVITY),--sensitivity,) $(if $(FINE),--fine,)
+
+benchmark-export: ## write the Spatial Analyst folder of a site: make benchmark-export SITE=nrw_farmland ($(ENV))
+> $(PY) -m cabler.pipeline benchmark-export $(ENV) $(SITE)
+
+benchmark-import: ## compare the Spatial Analyst routes of a site: make benchmark-import SITE=nrw_farmland ($(ENV))
+> $(PY) -m cabler.pipeline benchmark-import $(ENV) $(SITE)
 
 queue: ## substations a person should look at: make queue [TIER=A] [LIMIT=20] ($(ENV))
 > $(PY) -m cabler.pipeline queue $(ENV) $(if $(TIER),--tier $(TIER),) $(if $(LIMIT),--limit $(LIMIT),)
