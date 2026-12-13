@@ -420,6 +420,43 @@ def test_a_package_holds_the_layers_the_terrain_and_a_manifest_that_checks_out(
     assert (again.reused, again.package_id, again.folder) == (True, result.package_id, folder)
 
 
+POWER_LINE_SQL = """
+INSERT INTO staging.osm_power_feature
+    (source_id, layer, osm_key, valid_from_version_id, kind, power, geom, location)
+VALUES ('itest_osm', 'lines', %(key)s, %(version)s, 'line', 'line',
+        ST_GeomFromText(%(wkt)s, 25832), ST_PointOnSurface(ST_GeomFromText(%(wkt)s, 25832)))
+"""
+
+
+def test_power_lines_parallel_to_an_axis_are_cut_at_the_box_and_kept(scene: Any) -> None:
+    conn, _, _ = scene
+    version = register(conn, "itest_osm")
+    lines = {
+        "w1": "LINESTRING(100500 5001000, 101500 5001000)",  # east-west, wholly inside
+        "w2": "LINESTRING(101000 5000500, 101000 5000700, 101000 5001500)",  # north-south, inside
+        "w3": "LINESTRING(99000 5001500, 103000 5001500)",  # east-west, through the box
+        "w4": "LINESTRING(100500 5000500, 101500 5001500)",  # diagonal, wholly inside
+        "w5": "LINESTRING(99000 5002000, 103000 5002000)",  # only touches: along the top edge
+        "w6": "LINESTRING(99000 5004000, 103000 5004000)",  # outside
+    }
+    for key, wkt in lines.items():
+        conn.execute(POWER_LINE_SQL, {"key": key, "version": version, "wkt": wkt})
+    layer = next(layer for layer in sitepack.LAYERS if layer.name == "power_lines")
+    params = {"x0": X, "y0": Y, "x1": X + 2000, "y1": Y + 2000, "sources": ["itest_osm"]}
+    rows = conn.execute(layer.sql, params).fetchall()
+    lengths = {
+        str(row[1]): conn.execute("SELECT ST_Length(ST_GeomFromWKB(%s))", (row[-1],)).fetchone()
+        for row in rows
+    }
+    # with GEOS 3.9.0, ST_Intersection turns w1 and w2 into empty lines (ADR-0031)
+    assert {key: round(value[0]) for key, value in lengths.items() if value} == {
+        "w1": 1000,
+        "w2": 1000,
+        "w3": 2000,
+        "w4": 1414,
+    }
+
+
 def package_rows(conn: psycopg.Connection[Any]) -> int:
     row = conn.execute(
         "SELECT count(*) FROM core.site_package WHERE profile = 'itest_forest'"

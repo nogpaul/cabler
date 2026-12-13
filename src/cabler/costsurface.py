@@ -55,6 +55,10 @@ BARRIER_VALUE = -1.0
 KINDS = ("site", "pair", "box")
 FILES = ("cost_2m", "regions_2m", "cost_10m", "cost_25m", "complexity_100m")
 COMPLEXITY_BANDS = ("score", "spread", "barrier_mix", "crossing")
+# Raised whenever the bytes a tile is written as change (format, compression, layout): the version
+# is part of the build key, so old builds keep their recorded checksums and a change gives a new
+# build instead of failing the byte-for-byte check (decision E8 of v0.27.0).
+WRITER_VERSION = 1
 ROMAN = re.compile(r"^(IV|III|II|I)")
 SAFE = re.compile(r"[^A-Za-z0-9_.-]")
 CRS_25832 = CRS.from_epsg(25832)
@@ -243,7 +247,7 @@ def vector_sources(model: CostModel) -> list[str]:
 
 
 def read_inputs(conn: psycopg.Connection[Any], model: CostModel) -> dict[str, Any]:
-    """What a build reads: snapshots, terrain catalogue state and own constraints in force."""
+    """What a build reads: snapshots, terrain catalogue state, own constraints, writer version."""
     wanted = vector_sources(model)
     found: dict[str, Any] = {
         str(s): int(v) for s, v in conn.execute(VERSIONS_SQL, (wanted,)).fetchall()
@@ -263,6 +267,7 @@ def read_inputs(conn: psycopg.Connection[Any], model: CostModel) -> dict[str, An
     if own is None:  # an aggregate always returns a row
         raise CoreError("the own constraints could not be counted")
     found["own_constraints"] = f"{int(own[0])}:{int(own[1])}:{own[2]}"
+    found["writer"] = WRITER_VERSION
     return dict(sorted(found.items()))
 
 
@@ -327,7 +332,7 @@ RESTRICTION_SQL = CLIPPED.format(
 LINE_SQL = CLIPPED.format(
     columns="kind, class",
     # ST_ClipByBox2D, not ST_Intersection: GEOS 3.9.0 (in the database image) returns an empty
-    # line for a line parallel to an axis cut by a box
+    # line for a line that runs exactly east-west or north-south wholly inside the box
     geometry=f"ST_Buffer(ST_ClipByBox2D(geom, {BOX}), w.half, 'quad_segs=2')",
     order="source_id || '/' || osm_key",
     table="staging.osm_line_feature JOIN jsonb_to_recordset(%(widths)s::jsonb)"
@@ -766,10 +771,19 @@ def build_tile(
 _WORKER: dict[str, Any] = {}
 
 
+def worker_scratch(raw: Path) -> Path:
+    """The scratch folder the worker processes share and keep (see cabler.tilefiles).
+
+    A folder of its own per worker was never removed and held a copy of the 1.5 GB inner zip of
+    the Hamburg terrain each; on WSL that grows the disk image for good.
+    """
+    return raw.parent / "scratch" / "tiles"
+
+
 def _start_worker(env: str, raw: str) -> None:
     conn = db.connect("app", environ={"CABLER_ENV": env})
-    scratch = tempfile.mkdtemp(prefix="cabler-cost-")
-    _WORKER.update(conn=conn, files=TileFiles(conn, Path(raw), Path(scratch), verify=False))
+    files = TileFiles(conn, Path(raw), worker_scratch(Path(raw)), verify=False)
+    _WORKER.update(conn=conn, files=files)
 
 
 def _work(model: CostModel, x: int, y: int, root: str) -> TileResult:

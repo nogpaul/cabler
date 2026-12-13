@@ -96,8 +96,12 @@ def _clipped(
 
     Only the sources that the rules of the survey name are read.
     """
+    # Lines are cut with ST_ClipByBox2D: with GEOS 3.9.0, ST_Intersection returns an empty line
+    # for a line that runs exactly east-west or north-south wholly inside the box (ADR-0031).
+    # Polygons keep ST_Intersection, because ST_ClipByBox2D may return invalid polygons.
     dimension = 2 if kind == "MultiLineString" else 3
-    clip = f"ST_Multi(ST_CollectionExtract(ST_Intersection(t.geom, {BOX}), {dimension}))"
+    cut = "ST_ClipByBox2D" if dimension == 2 else "ST_Intersection"
+    clip = f"ST_Multi(ST_CollectionExtract({cut}(t.geom, {BOX}), {dimension}))"
     sql = (
         f"SELECT {columns}, ST_AsBinary(k.geom) FROM {source} t "  # noqa: S608 (constants only)
         f"CROSS JOIN LATERAL (SELECT {clip} AS geom) k "

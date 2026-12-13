@@ -5,12 +5,20 @@ a snapshot zip, or of the one zip inside it (Hamburg delivers that), are unpacke
 folder the first time they are needed. An unpacked tile is always compared with the SHA-256 that
 the catalogue recorded; a tile-set file only with ``verify``, because hashing every file of a large
 survey costs more than reading it (``tiles --verify`` checks them all).
+
+The scratch folder may be kept between runs: an inner zip already there is reused when its size is
+the size the outer zip records, an unpacked tile when its SHA-256 is the catalogued one. Files are
+written under a temporary name and renamed, so a run never reads a file another is still writing.
+A kept folder matters on WSL: its disk image grows with every write and never shrinks, and the
+inner zip of Hamburg is 1.5 GB.
 """
 
 from __future__ import annotations
 
 import hashlib
+import os
 import shutil
+import tempfile
 import zipfile
 from pathlib import Path, PurePosixPath
 from types import TracebackType
@@ -116,9 +124,10 @@ class TileFiles:
                 )
                 raise TileError(msg)
             unpacked = self._scratch / source_id / PurePosixPath(inner).name
-            unpacked.parent.mkdir(parents=True, exist_ok=True)
-            with outer.open(inner) as source, unpacked.open("wb") as target:
-                shutil.copyfileobj(source, target, 1 << 22)
+            size = outer.getinfo(inner).file_size
+            if not (unpacked.exists() and unpacked.stat().st_size == size):
+                with outer.open(inner) as source:
+                    _write_new(unpacked, lambda target: shutil.copyfileobj(source, target, 1 << 22))
             archive = zipfile.ZipFile(unpacked)
             self._open.append(archive)
         members = {PurePosixPath(m).name: m for m, _ in terrain.tif_members(archive)}
@@ -132,14 +141,31 @@ class TileFiles:
             msg = f"{source_id}/{name}: not in the snapshot; run catalogue"
             raise TileError(msg)
         target = self._scratch / source_id / "tiles" / name
-        target.parent.mkdir(parents=True, exist_ok=True)
+        if target.exists() and sha256_of(target) == sha256:
+            return target
         digest = hashlib.sha256()
-        with archive.open(member) as source, target.open("wb") as handle:
-            while chunk := source.read(1 << 22):
-                digest.update(chunk)
-                handle.write(chunk)
-        if digest.hexdigest() != sha256:
-            target.unlink()
-            msg = f"{source_id}/{name}: the file differs from the catalogue"
-            raise TileError(msg)
+
+        def copy(handle: Any) -> None:
+            with archive.open(member) as source:
+                while chunk := source.read(1 << 22):
+                    digest.update(chunk)
+                    handle.write(chunk)
+            if digest.hexdigest() != sha256:
+                msg = f"{source_id}/{name}: the file differs from the catalogue"
+                raise TileError(msg)
+
+        _write_new(target, copy)
         return target
+
+
+def _write_new(path: Path, fill: Any) -> None:
+    """Write a file under a temporary name beside it, then rename it into place."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    try:
+        with os.fdopen(handle, "wb") as target:
+            fill(target)
+        os.replace(temporary, path)
+    except BaseException:
+        Path(temporary).unlink(missing_ok=True)
+        raise

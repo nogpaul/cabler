@@ -278,6 +278,17 @@ def test_a_new_own_constraint_makes_a_new_build(scene: Any) -> None:
     assert cost_at(second, X + 320, Y + 620) == cs.BARRIER_VALUE
 
 
+def test_a_new_writer_version_makes_a_new_build(
+    scene: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    conn, files, data = scene
+    first = cs.build_area(conn, data, BOX, files, model=MODEL)
+    monkeypatch.setattr(cs, "WRITER_VERSION", cs.WRITER_VERSION + 1)
+    second = cs.build_area(conn, data, BOX, files, model=MODEL)
+    assert second.build_id != first.build_id
+    assert second.folder != first.folder
+
+
 @pytest.mark.parametrize(
     ("request_text", "message"),
     [

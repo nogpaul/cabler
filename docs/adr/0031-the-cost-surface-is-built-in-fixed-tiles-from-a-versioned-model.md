@@ -72,9 +72,13 @@ plain language.
 - A rebuilt tile came out byte for byte as recorded in all three sites; the same request a second
   time reuses every tile.
 - The database image has GEOS 3.9.0, whose `ST_Intersection` returns an empty line for a line
-  parallel to an axis cut by a box. The cost surface clips with `ST_ClipByBox2D`, which is right;
-  the integration test found it with a motorway drawn exactly east-west. The site packages of
-  v0.24.0 clip lines with `ST_Intersection` and may miss such lines; that is to be fixed apart.
+  that runs exactly east-west or north-south and lies wholly inside the box; lines that cross the
+  edge, tilted lines and polygons come out right. The cost surface clips lines with
+  `ST_ClipByBox2D`, which is right; the integration test found it with a motorway drawn exactly
+  east-west inside one tile. The site packages of v0.24.0 clipped power lines with
+  `ST_Intersection` too; they use `ST_ClipByBox2D` since v0.27.0. No released package lost a
+  line: 8 of the 16,715 power lines of NRW and Hamburg run exactly along an axis, none of them in
+  a package, and every packaged line comes out byte for byte the same with either function.
 - Cells outside the state data are no data, and the router will treat them as impassable; a
   wind farm at a state border may lose a route through the neighbouring state.
 - Crossings are cost bands of a width per road class. A cost paid once per crossing (drilling,
