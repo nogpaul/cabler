@@ -123,6 +123,49 @@ measurements stored with every run.
 - **Sizes.** Half of all wind units need at most 30 km2 to reach their nearest strict substation,
   95 % at most 120 km2; one needs 1,974 km2 (36.6 km), more than the 400 km2 built at 2 m.
 - **A tool fault found by a test.** The geometry library of the database (GEOS 3.9.0) loses a
-  line that runs exactly east-west or north-south when it is cut by a box. A test motorway drawn
-  exactly east-west vanished; the surface now clips with a different function. This is why the
+  line that runs exactly east-west or north-south when it lies wholly inside the box it is cut
+  by. A test motorway drawn exactly east-west inside one tile vanished; the surface clips with a
+  different function, and since v0.27.0 the site packages do too. This is why the
   test worlds are built by hand with exact values in every kind of place.
+
+## 7. Routing (v0.27.0)
+
+Decisions E1 to E8 were agreed on 2026-12-13; ADR-0032 records them, docs/routing.md shows how to
+run them. What the measurements on the three benchmark sites (6 test pairs each) and the two real
+pairs showed:
+
+- **A* is exact.** A* and Dijkstra found the same cost on every pair; A* looked at 25 to 99 % of
+  the cells Dijkstra looked at (fewer where the ground is cheap and even). Where their lines
+  differ, they are two equally cheap routes (drawback 4).
+- **The same as Spatial Analyst.** ArcGIS Spatial Analyst Cost Distance, given the same 2 m
+  surface and the same end cells, found the same cost on every pair (the largest difference
+  0.00005 %, on all 18 pairs); the agreed tolerance was 0.1 %. The engine took 1 to 18 s per
+  route, Spatial Analyst 29 to 106 s. Distance Accumulation, which is not bound to 8 directions,
+  found routes 0.9 to 4.1 % cheaper: that is the grid bias of 8 directions (drawback 5), now
+  measured. (Its line tool, Optimal Path As Line, stopped short of the start on 3 of 18 pairs;
+  those runs are marked "line incomplete", their accumulated cost is unaffected.)
+- **Coarse cells are not enough.** Routes searched on 25 or 10 m cells and costed again on the
+  2 m surface were on average 79 to 3,215 % dearer: a 25 m cell hides the house, wall or ditch a
+  route then crosses (up to 493 blocked 2 m cells), and the narrow farm track it could have
+  used.
+- **1 m cells add nothing that matters.** On the farmland site the route found on 1 m cells
+  cost between 0.34 % less and 0.16 % more than the 2 m route, on average 1 to 8 m away from it.
+  2 m stays the working resolution.
+- **The agreed corridor lost routes; the cost band does not.** A 150 m buffer (500 m on complex
+  ground) around a 25 m route was up to 22 % dearer than the full 2 m search in the hilly forest
+  and in Hamburg, and 29.6 % on the Lichtenau pair: the cheap way ran along a parallel valley or
+  street the coarse route never touched (drawback 7). Widening it helped only at 600 m and more.
+  The corridor is now a cost band: every 25 m cell on a coarse route at most 20 % dearer than the
+  best one (the sum of the cost distances from both ends, as in ArcGIS Corridor), padded by
+  150 m. It found exactly the full 2 m cost on all 18 test pairs and both real pairs, searching
+  20 to 39 % of a site. On a 100 km2 site that saves little time (the full search takes 2 to 8 s);
+  its use is the memory of large pair areas, up to 2,000 km2.
+- **Weights matter where the ground offers a choice.** Halving or doubling the forest factor moved
+  two of six forest routes by up to 2.3 km and changed their cost by up to 43 %; residential and
+  motorway factors moved no route there (the routes do not meet them). In Hamburg the residential
+  factor changed costs by up to 3.5 % and moved routes by at most 13 m; forest and motorway did
+  nothing. The factors are planning assumptions (section 2): the ranking of routes is stable for
+  most pairs, and where it is not, the report says so.
+- **A machine fault found on the way.** The disk image of the Linux system under Windows grows
+  with every write and never shrinks; unpacking the 1.5 GB Hamburg terrain zip again for every
+  run filled the disk. Unpacked terrain is now kept and reused.
